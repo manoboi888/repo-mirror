@@ -493,13 +493,14 @@ def _plan_rule(rule_index, total_rules, rule, raw_rule, profile, repositories, a
             if 'discovered_by' in matched.entry and matched.entry['discovered_by'] != old_rule_url:
                 raise ValueError('existing source mapping conflicts')
             if profile in matched.entry['mirrors']:
+                from repo_mirror.config_named import mirror_copies
+                copies = mirror_copies(matched.entry['mirrors'][profile])
                 if from_groups or 'discovered_by' in matched.entry:
-                    mirror = matched.entry['mirrors'][profile]
-                    if type(mirror.get('id')) is not int or mirror['id'] <= 0:
+                    if any(type(m.get('id')) is not int or m['id'] <= 0 for m in copies):
                         raise ValueError('existing source mapping conflicts')
                 if from_groups:
-                    mirror = matched.entry['mirrors'][profile]
-                    active_bindings.append((matched.entry['source']['url'], source_id, mirror.get('name', '')))
+                    for m in copies:
+                        active_bindings.append((matched.entry['source']['url'], source_id, m.get('name', '')))
                 tracked_count += 1
                 continue
 
@@ -1047,31 +1048,33 @@ def _build_repository_entry(item, profile, dest_id, *, from_groups=False):
 
 
 def _collect_existing_destination_names(raw_config, profile, rules_by_url, *, forgejo=False):
+    from repo_mirror.config_named import mirror_copies
     names = set()
     for entry in raw_config['repositories']:
-        mirror = entry['mirrors'].get(profile)
-        if mirror is None:
+        raw_mirror = entry['mirrors'].get(profile)
+        if raw_mirror is None:
             continue
-        if 'name' in mirror:
-            names.add(mirror['name'].lower())
-        elif 'discovered_by' in entry:
-            rule = rules_by_url[entry['discovered_by']]
-            names.add(_configured_child_dest_name(rule, entry, profile, allow_forgejo_port=forgejo).lower())
-        else:
-            kind, base, owner, name = parse_repo_url(
-                entry['source']['url'],
-                source_type=entry['source'].get('type'),
-                allow_forgejo_port=forgejo,
-            )
-            if forgejo:
-                names.add(name.lower())
+        for mirror in mirror_copies(raw_mirror):
+            if 'name' in mirror:
+                names.add(mirror['name'].lower())
+            elif 'discovered_by' in entry:
+                rule = rules_by_url[entry['discovered_by']]
+                names.add(_configured_child_dest_name(rule, entry, profile, allow_forgejo_port=forgejo).lower())
             else:
-                names.add(destination_name({'type': kind, 'base_url': base, 'owner': owner}, name).lower())
-        legacy = mirror.get('legacy')
-        if isinstance(legacy, dict):
-            for legacy_key in ('destination_name', 'name'):
-                if isinstance(legacy.get(legacy_key), str):
-                    names.add(legacy[legacy_key].lower())
+                kind, base, owner, name = parse_repo_url(
+                    entry['source']['url'],
+                    source_type=entry['source'].get('type'),
+                    allow_forgejo_port=forgejo,
+                )
+                if forgejo:
+                    names.add(name.lower())
+                else:
+                    names.add(destination_name({'type': kind, 'base_url': base, 'owner': owner}, name).lower())
+            legacy = mirror.get('legacy')
+            if isinstance(legacy, dict):
+                for legacy_key in ('destination_name', 'name'):
+                    if isinstance(legacy.get(legacy_key), str):
+                        names.add(legacy[legacy_key].lower())
     return names
 
 
@@ -1158,6 +1161,15 @@ def _prevalidate_plans(raw_config, profile, plans, destination_adapter, stream, 
     existing_dests = _collect_existing_destination_names(
         projected, profile, rules_by_url, forgejo=allow_forgejo_port
     )
+    from repo_mirror.config_named import mirror_copies
+    used_dest_ids = {
+        m['id']
+        for repo_entry in projected['repositories']
+        if profile in repo_entry.get('mirrors', {})
+        for m in mirror_copies(repo_entry['mirrors'][profile])
+        if isinstance(m.get('id'), int)
+    }
+    next_synthetic_id = 1
     for rule_plan in plans:
         for item in (*rule_plan.planned, *(adoption.item for adoption in rule_plan.adoptions)):
             key = item.dest_name.lower()
@@ -1166,9 +1178,12 @@ def _prevalidate_plans(raw_config, profile, plans, destination_adapter, stream, 
                 _log_rule_failure(rule_plan, exc, stream)
                 raise exc
             planned_dests.add(key)
+            while next_synthetic_id in used_dest_ids:
+                next_synthetic_id += 1
+            used_dest_ids.add(next_synthetic_id)
             _merge_created_entries(
                 projected['repositories'],
-                [_build_repository_entry(item, profile, 1, from_groups=rule_plan.from_groups)],
+                [_build_repository_entry(item, profile, next_synthetic_id, from_groups=rule_plan.from_groups)],
                 profile,
                 allow_forgejo_port=allow_forgejo_port,
             )
@@ -1295,24 +1310,26 @@ def _find_orphaned_legacy(
     active_group_bindings=frozenset(),
     conflicted_keys=frozenset(),
 ):
+    from repo_mirror.config_named import mirror_copies
     orphans = []
     for entry in raw_config['repositories']:
         if 'discovered_by' in entry or profile not in entry['mirrors']:
             continue
-        mirror_name = entry['mirrors'][profile].get('name', '')
-        if not isinstance(mirror_name, str) or not _GENERATED.fullmatch(mirror_name):
-            continue
-        if (entry['source']['url'], entry['source'].get('id'), mirror_name) in active_group_bindings:
-            continue
-        kind, base, owner, name = parse_repo_url(
-            entry['source']['url'],
-            source_type=entry['source'].get('type'),
-            allow_forgejo_port=allow_forgejo_port,
-        )
-        if (kind, group_origin_key(base), owner.lower(), name.lower(), entry['source'].get('id')) in conflicted_keys:
-            continue
-        if kind == 'gitlab':
-            orphans.append((owner, name, mirror_name))
+        for copy_cfg in mirror_copies(entry['mirrors'][profile]):
+            mirror_name = copy_cfg.get('name', '')
+            if not isinstance(mirror_name, str) or not _GENERATED.fullmatch(mirror_name):
+                continue
+            if (entry['source']['url'], entry['source'].get('id'), mirror_name) in active_group_bindings:
+                continue
+            kind, base, owner, name = parse_repo_url(
+                entry['source']['url'],
+                source_type=entry['source'].get('type'),
+                allow_forgejo_port=allow_forgejo_port,
+            )
+            if (kind, group_origin_key(base), owner.lower(), name.lower(), entry['source'].get('id')) in conflicted_keys:
+                continue
+            if kind == 'gitlab':
+                orphans.append((owner, name, mirror_name))
     return tuple(orphans)
 
 
