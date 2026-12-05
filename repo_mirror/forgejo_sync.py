@@ -798,9 +798,12 @@ def _sync_requested(args, requested, dest, token, local_token, secret, journal_d
             if entry and 'legacy_identity' in entry:
                 from repo_mirror.migration_attestation import forgejo_claim, verify
                 verify(forgejo_claim(entry, args.port, args.owner), entry.get('signature'), secret)
-            journal_scope = f'{args.port}:{args.owner.lower()}:{recovery_identity.lower()}'
+            dest_id = entry.get('destination_id') if entry else None
+            journal_scope = f'{args.port}:{args.owner.lower()}:{recovery_identity.lower()}:{name.lower()}'
+            if dest_id is not None:
+                journal_scope = f'{journal_scope}:{dest_id}'
             if getattr(args, 'isolated_dispatch_journal', False):
-                journal_id = 'dispatch-' + hashlib.sha256(f'{journal_scope}:{name.lower()}'.encode()).hexdigest()
+                journal_id = 'dispatch-' + hashlib.sha256(journal_scope.encode()).hexdigest()
             else:
                 journal_id = hashlib.sha256(journal_scope.encode()).hexdigest()
             journal = FailureJournal(os.path.join(journal_dir, journal_id + '.json'))

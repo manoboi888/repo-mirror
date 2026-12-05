@@ -972,18 +972,27 @@ def mirror_releases(source, name, owner, src, dst, upstream, target, marker, *, 
         parsed_target = urlparse(target)
         journal_identity = (source["base_url"], settings["source_id"],
                             f"{parsed_target.scheme}://{parsed_target.netloc}", settings["destination_id"])
+    dest_name = settings.get("name") or recovery_target.rstrip("/").rsplit("/", 1)[-1]
+    dest_id = settings.get("destination_id") if settings.get("destination_id") is not None else settings.get("id")
+    scoped_mirror = {**settings, "name": dest_name}
+    if dest_id is not None:
+        scoped_mirror["destination_id"] = dest_id
+    scoped_source = {**journal_source, "mirror": scoped_mirror}
 
     def failure_keys(tag, asset):
-        legacy = journal.key(journal_source, journal_name, owner, tag, asset)
+        unscoped = journal.key(journal_source, journal_name, owner, tag, asset)
+        legacy = journal.key(scoped_source, journal_name, owner, tag, asset)
         stable = journal.id_key(*journal_identity, tag, asset) if journal_identity else legacy
-        return legacy, stable
+        return unscoped, legacy, stable
 
     def failed_release(tag, failures):
         prefixes = {key[:64] for key in failure_keys(tag, "")}
         return any(key[:64] in prefixes for key in failures)
 
     def asset_key(tag, asset):
-        legacy, stable = failure_keys(tag, asset)
+        unscoped, legacy, stable = failure_keys(tag, asset)
+        if unscoped != stable:
+            journal.migrate_failure(unscoped, stable)
         if legacy != stable:
             journal.migrate_failure(legacy, stable)
         return stable

@@ -12,7 +12,13 @@ from urllib.parse import quote
 
 from repo_mirror.adhoc import parse_owner_url, parse_repo_url
 from repo_mirror.config_json import unique_pairs
-from repo_mirror.config_named import GRAPHQL_CONFIG_KEY, _normalize_auto_discoveries, normalize_config
+from repo_mirror.config_named import (
+    GRAPHQL_CONFIG_KEY,
+    MULTI_COPY_TRANSITION_MESSAGE,
+    _normalize_auto_discoveries,
+    mirror_copies,
+    normalize_config,
+)
 from repo_mirror.constants import GITHUB, NAME
 from repo_mirror.forgejo_git import APIError, ForgejoDestination, LocalForgejoAPI, _name, _source_marker
 from repo_mirror.forgejo_sync import parse_manifest, parse_source
@@ -336,9 +342,10 @@ def _parse_existing_entries(repositories, *, rewrite_rule_url=None, rewrite_owne
 
 
 def _configured_child_dest_name(rule, child, profile, *, allow_forgejo_port=False):
-    mirror = child['mirrors'].get(profile, {})
-    if 'name' in mirror:
-        return mirror['name']
+    raw_mirror = child['mirrors'].get(profile)
+    copies = mirror_copies(raw_mirror) if raw_mirror is not None else []
+    if len(copies) == 1 and 'name' in copies[0]:
+        return copies[0]['name']
     _, _, _, child_name = parse_repo_url(
         child['source']['url'],
         source_type=child['source'].get('type'),
@@ -424,21 +431,26 @@ def _plan_rule(rule_index, total_rules, rule, raw_rule, profile, repositories, a
         if 'destination_name_prefix' not in raw_rule:
             needs_preserve = False
             for child in rule_children:
-                mirror = child['mirrors'].get(profile)
-                if mirror is None or 'name' not in mirror:
+                raw_mirror = child['mirrors'].get(profile)
+                if raw_mirror is None:
                     continue
-                _, _, _, child_name = parse_repo_url(
-                    child['source']['url'],
-                    source_type=child['source'].get('type'),
-                    allow_forgejo_port=allow_forgejo_port,
-                )
-                ov = next((v for k, v in rule['overrides'].items() if k.lower() == child_name.lower()), None)
-                if ov and 'name' in ov:
-                    continue
-                if rule['type'] == 'gitlab' and _GENERATED.fullmatch(mirror['name']):
-                    continue
-                if mirror['name'] != f"{new_default_prefix}-{child_name}":
-                    needs_preserve = True
+                for mirror in mirror_copies(raw_mirror):
+                    if 'name' not in mirror:
+                        continue
+                    _, _, _, child_name = parse_repo_url(
+                        child['source']['url'],
+                        source_type=child['source'].get('type'),
+                        allow_forgejo_port=allow_forgejo_port,
+                    )
+                    ov = next((v for k, v in rule['overrides'].items() if k.lower() == child_name.lower()), None)
+                    if ov and 'name' in ov:
+                        continue
+                    if rule['type'] == 'gitlab' and _GENERATED.fullmatch(mirror['name']):
+                        continue
+                    if mirror['name'] != f"{new_default_prefix}-{child_name}":
+                        needs_preserve = True
+                        break
+                if needs_preserve:
                     break
             if needs_preserve:
                 preserve_prefix = rule['destination_name_prefix']
@@ -493,7 +505,6 @@ def _plan_rule(rule_index, total_rules, rule, raw_rule, profile, repositories, a
             if 'discovered_by' in matched.entry and matched.entry['discovered_by'] != old_rule_url:
                 raise ValueError('existing source mapping conflicts')
             if profile in matched.entry['mirrors']:
-                from repo_mirror.config_named import mirror_copies
                 copies = mirror_copies(matched.entry['mirrors'][profile])
                 if from_groups or 'discovered_by' in matched.entry:
                     if any(type(m.get('id')) is not int or m['id'] <= 0 for m in copies):
@@ -562,8 +573,8 @@ def _plan_rule(rule_index, total_rules, rule, raw_rule, profile, repositories, a
 
             derived_name = f"{effective_rule['destination_name_prefix']}-{name}"
             ov = next((v for k, v in effective_rule['overrides'].items() if k.lower() == name.lower()), None)
-            mirror = matched.entry['mirrors'].get(profile)
-            if mirror is None:
+            raw_mirror = matched.entry['mirrors'].get(profile)
+            if raw_mirror is None:
                 conflicts.append(
                     IdentityConflict(
                         source_type=effective_rule['type'],
@@ -577,22 +588,37 @@ def _plan_rule(rule_index, total_rules, rule, raw_rule, profile, repositories, a
                 )
                 handled_entry_ids.add(id(matched.entry))
                 continue
-            else:
-                configured_name = mirror.get('name')
-                if (ov is not None and 'name' in ov) or (configured_name is not None and configured_name != derived_name):
-                    conflicts.append(
-                        IdentityConflict(
-                            source_type=effective_rule['type'],
-                            base_url=effective_rule['base_url'],
-                            owner=effective_rule['owner'],
-                            name=name,
-                            pinned_id=pinned_id,
-                            discovered_id=source_id,
-                            reason='cannot adopt a repository with a configured destination name',
-                        )
+            copies = mirror_copies(raw_mirror)
+            if len(copies) > 1:
+                conflicts.append(
+                    IdentityConflict(
+                        source_type=effective_rule['type'],
+                        base_url=effective_rule['base_url'],
+                        owner=effective_rule['owner'],
+                        name=name,
+                        pinned_id=pinned_id,
+                        discovered_id=source_id,
+                        reason=MULTI_COPY_TRANSITION_MESSAGE,
                     )
-                    handled_entry_ids.add(id(matched.entry))
-                    continue
+                )
+                handled_entry_ids.add(id(matched.entry))
+                continue
+            mirror = copies[0]
+            configured_name = mirror.get('name')
+            if (ov is not None and 'name' in ov) or (configured_name is not None and configured_name != derived_name):
+                conflicts.append(
+                    IdentityConflict(
+                        source_type=effective_rule['type'],
+                        base_url=effective_rule['base_url'],
+                        owner=effective_rule['owner'],
+                        name=name,
+                        pinned_id=pinned_id,
+                        discovered_id=source_id,
+                        reason='cannot adopt a repository with a configured destination name',
+                    )
+                )
+                handled_entry_ids.add(id(matched.entry))
+                continue
 
             old_dest_id = mirror.get('id')
             if type(old_dest_id) is not int or old_dest_id <= 0:
