@@ -191,7 +191,7 @@ class SourcePreflightTests(unittest.TestCase):
         src = SimpleNamespace(pages=Mock(side_effect=[[release], []]), request=Mock(return_value=release))
         adapter = Mock(target='target')
         with tempfile.TemporaryDirectory() as tmp:
-            journal_id = hashlib.sha256(b'3300:local:mirror-owner/mirror-test').hexdigest()
+            journal_id = hashlib.sha256(b'3300:local:mirror-owner/mirror-test:mirror-test').hexdigest()
             path = os.path.join(tmp, journal_id + '.json')
             journal = FailureJournal(path)
             key = 'a' * 64 + ':' + 'b' * 64

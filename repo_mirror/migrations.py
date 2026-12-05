@@ -27,7 +27,7 @@ import re
 
 from repo_mirror.adhoc import parse_repo_url
 from repo_mirror.config_json import unique_pairs
-from repo_mirror.config_named import normalize_config
+from repo_mirror.config_named import MULTI_COPY_TRANSITION_MESSAGE, mirror_copies, normalize_config
 from repo_mirror.migration_attestation import sign, verify
 from repo_mirror.migrations_journal import PHASES
 from repo_mirror.migrations_store import build_entry
@@ -80,12 +80,20 @@ def _destination_mirror(document, destination_id):
     for entry in document['repositories']:
         if not isinstance(entry, dict) or not isinstance(entry.get('mirrors'), dict):
             continue
-        for profile, mirror in entry['mirrors'].items():
-            if isinstance(mirror, dict) and type(mirror.get('id')) is int and mirror['id'] == destination_id:
-                found.append((profile, mirror, entry))
+        for profile, raw_mirror in entry['mirrors'].items():
+            try:
+                copies = mirror_copies(raw_mirror)
+            except ValueError:
+                continue
+            for mirror in copies:
+                if isinstance(mirror, dict) and type(mirror.get('id')) is int and mirror['id'] == destination_id:
+                    found.append((profile, mirror, entry, len(copies)))
     if len(found) != 1:
         raise ValueError('migration destination pin is ambiguous')
-    return found[0]
+    profile, mirror, entry, copy_count = found[0]
+    if copy_count > 1:
+        raise ValueError(MULTI_COPY_TRANSITION_MESSAGE)
+    return profile, mirror, entry
 
 
 def _source_of(repository):
@@ -317,9 +325,16 @@ def _repository_span(text, destination_id):
             candidate = json.loads(text[item_start:item_end])
             if not isinstance(candidate, dict) or not isinstance(candidate.get('mirrors'), dict):
                 continue
-            for mirror in candidate['mirrors'].values():
-                if isinstance(mirror, dict) and type(mirror.get('id')) is int and mirror['id'] == destination_id:
-                    return item_start, item_end
+            for raw_mirror in candidate['mirrors'].values():
+                try:
+                    copies = mirror_copies(raw_mirror)
+                except ValueError:
+                    continue
+                for mirror in copies:
+                    if isinstance(mirror, dict) and type(mirror.get('id')) is int and mirror['id'] == destination_id:
+                        if len(copies) > 1:
+                            raise ValueError(MULTI_COPY_TRANSITION_MESSAGE)
+                        return item_start, item_end
     raise ValueError('migration destination pin is ambiguous')
 
 
@@ -381,7 +396,10 @@ def rewrite_config(raw, entry):
             updated.pop('discovered_by', None)
     updated['source']['url'] = _published_target(entry)
     updated['source']['id'] = entry['source']['id']
-    target = updated['mirrors'][profile]
+    target_copies = mirror_copies(updated['mirrors'][profile])
+    if len(target_copies) != 1:
+        raise ValueError(MULTI_COPY_TRANSITION_MESSAGE)
+    target = target_copies[0]
     target['name'] = entry['destination']['name']
     target['id'] = entry['destination']['id']
     if target.get('legacy') is None:

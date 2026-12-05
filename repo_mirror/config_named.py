@@ -18,6 +18,7 @@ _AUTO_DISCOVERY_KEYS = frozenset(
 )
 _OVERRIDE_KEYS = frozenset({'name', 'visibility', 'ignore_releases'})
 _GENERATED = re.compile(r'gitlab-[0-9a-f]{24}', re.IGNORECASE)
+MULTI_COPY_TRANSITION_MESSAGE = 'multi-copy destination does not support source-identity transitions'
 
 
 def mirror_copies(raw_route, *, invalid_message='invalid mirror settings'):

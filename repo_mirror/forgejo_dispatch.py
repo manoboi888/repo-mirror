@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from repo_mirror.adhoc import parse_repo_url
 from repo_mirror.config_json import LEGACY_CONFIG_ERROR, is_legacy_config
-from repo_mirror.config_named import GRAPHQL_CONFIG_KEY, mirror_copies
+from repo_mirror.config_named import GRAPHQL_CONFIG_KEY, mirror_copies, publish_mirror_route
 from repo_mirror.destination_profile import validate_runtime
 from repo_mirror.forgejo_sync import parse_manifest, parse_source
 from repo_mirror.gitlab_onboarding_forgejo import validate_groups
@@ -337,6 +337,7 @@ def plan_dispatch(document, inputs, *, owner, port, source_lookup=None, prepare_
                 mirror['ignore_releases'] = True
             elif releases is False:
                 mirror.pop('ignore_releases', None)
+        repo['mirrors'][profile] = publish_mirror_route(copies)
         selected.append((repo, kind))
 
     if remove:

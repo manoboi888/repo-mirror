@@ -216,6 +216,8 @@ SAFE_ERROR_MESSAGES = frozenset(
         "cannot adopt a repository with a configured destination name",
         "could not confirm upstream repository deletion",
         "cannot adopt a repository without a pinned destination id",
+        "cannot rename multi-copy destination",
+        "multi-copy destination does not support source-identity transitions",
         "failed to archive existing destination",
         "adoption destination identity mismatch",
         "adoption archive name already exists",
