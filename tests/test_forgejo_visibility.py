@@ -161,7 +161,7 @@ class ForgejoVisibilityTests(unittest.TestCase):
                 parse_manifest(manifest(visibility=value))
 
     def test_transient_target_journal_does_not_share_the_authoritative_filename(self):
-        stable = hashlib.sha256(f'3000:dest:{SOURCE.lower()}:stable'.encode()).hexdigest() + '.json'
+        stable = hashlib.sha256(f'3000:dest:{SOURCE.lower()}'.encode()).hexdigest() + '.json'
         journals = []
         isolated = ('--isolated-dispatch-journal',)
         for name, flags in (('stable', ()), ('copy', isolated), ('copy', isolated), ('other', isolated)):

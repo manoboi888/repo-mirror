@@ -330,6 +330,7 @@ class MirrorCopiesBlockerTests(unittest.TestCase):
                         'secret',
                         tmp,
                         mappings={'alice/demo': entry},
+                        multi_copy=True,
                     )
             self.assertEqual(len(created_journals), 2)
             self.assertNotEqual(created_journals[0], created_journals[1])

@@ -658,6 +658,7 @@ def main(argv=None):
         for identity in requested:
             copies = mappings.get(identity)
             if copies:
+                multi_copy = len(copies) > 1
                 if args.destination_name is not None:
                     copies = [c for c in copies if c['destination_name'] == args.destination_name]
                     if not copies:
@@ -669,6 +670,7 @@ def main(argv=None):
                             result |= _sync_requested(args, [identity], dest, token, dest_token, secret, journal_dir,
                                                       mappings={identity: entry},
                                                       configured=configured if isinstance(configured, dict) else None,
+                                                      multi_copy=multi_copy,
                                                       **sync_options)
             else:
                 if args.destination_name is not None:
@@ -785,7 +787,7 @@ def resolve_relocation(configured, identity, metadata, port, owner, secret, *, s
 
 
 def _sync_requested(args, requested, dest, token, local_token, secret, journal_dir, *, mappings=None, configured=None,
-                    wipe_thresholds=None, selected_destination=None):
+                    wipe_thresholds=None, selected_destination=None, multi_copy=False):
     failures = []
     inactive_count = 0
     for identity in requested:
@@ -798,12 +800,16 @@ def _sync_requested(args, requested, dest, token, local_token, secret, journal_d
             if entry and 'legacy_identity' in entry:
                 from repo_mirror.migration_attestation import forgejo_claim, verify
                 verify(forgejo_claim(entry, args.port, args.owner), entry.get('signature'), secret)
-            dest_id = entry.get('destination_id') if entry else None
-            journal_scope = f'{args.port}:{args.owner.lower()}:{recovery_identity.lower()}:{name.lower()}'
-            if dest_id is not None:
-                journal_scope = f'{journal_scope}:{dest_id}'
+            journal_scope = f'{args.port}:{args.owner.lower()}:{recovery_identity.lower()}'
+            if multi_copy:
+                journal_name = entry.get('legacy_destination_name', name) if entry else name
+                dest_id = entry.get('destination_id') if entry else None
+                journal_scope = f'{journal_scope}:{journal_name.lower()}'
+                if dest_id is not None:
+                    journal_scope = f'{journal_scope}:{dest_id}'
             if getattr(args, 'isolated_dispatch_journal', False):
-                journal_id = 'dispatch-' + hashlib.sha256(journal_scope.encode()).hexdigest()
+                isolated_scope = journal_scope if multi_copy else f'{journal_scope}:{name.lower()}'
+                journal_id = 'dispatch-' + hashlib.sha256(isolated_scope.encode()).hexdigest()
             else:
                 journal_id = hashlib.sha256(journal_scope.encode()).hexdigest()
             journal = FailureJournal(os.path.join(journal_dir, journal_id + '.json'))

@@ -978,9 +978,10 @@ def mirror_releases(source, name, owner, src, dst, upstream, target, marker, *, 
     if dest_id is not None:
         scoped_mirror["destination_id"] = dest_id
     scoped_source = {**journal_source, "mirror": scoped_mirror}
+    unscoped_source = {k: v for k, v in journal_source.items() if k != "mirror"}
 
     def failure_keys(tag, asset):
-        unscoped = journal.key(journal_source, journal_name, owner, tag, asset)
+        unscoped = journal.key(unscoped_source, journal_name, owner, tag, asset)
         legacy = journal.key(scoped_source, journal_name, owner, tag, asset)
         stable = journal.id_key(*journal_identity, tag, asset) if journal_identity else legacy
         return unscoped, legacy, stable
