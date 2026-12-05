@@ -444,6 +444,8 @@ def _add_to_config_named(config, classified, destination="", visibility=None, ig
             rule_entry['id'] = item.owner_id
         candidate.setdefault('auto_discoveries', []).append(rule_entry)
 
+    from repo_mirror.config_named import mirror_copies, publish_mirror_route
+
     for item, identity in zip(repo_items, repo_identities):
         entry = next(
             (
@@ -457,19 +459,38 @@ def _add_to_config_named(config, classified, destination="", visibility=None, ig
             if item.source_type == 'gitlab' and item.base_url != 'https://gitlab.com':
                 entry['source']['type'] = 'gitlab'
             candidate['repositories'].append(entry)
-        mirror = entry['mirrors'].setdefault(profile, {})
-        if destination:
-            _, _, saved_owner, saved_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
-            current_name = mirror.get('name', 'mirror-' + saved_owner + '-' + saved_name)
-            if protect_pins and 'id' in mirror and destination != current_name:
-                raise ValueError('cannot rename pinned destination without explicit reconciliation')
-            mirror['name'] = destination
-        if visibility is not None:
-            mirror['visibility'] = visibility
-        if ignore_releases is True:
-            mirror['ignore_releases'] = True
-        elif ignore_releases is False:
-            mirror.pop('ignore_releases', None)
+        raw_route = entry['mirrors'].setdefault(profile, {})
+        if isinstance(raw_route, dict):
+            if destination:
+                _, _, saved_owner, saved_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
+                current_name = raw_route.get('name', 'mirror-' + saved_owner + '-' + saved_name)
+                if protect_pins and 'id' in raw_route and destination != current_name:
+                    raise ValueError('cannot rename pinned destination without explicit reconciliation')
+                raw_route['name'] = destination
+            targets = [raw_route]
+        else:
+            copies = mirror_copies(raw_route)
+            if destination:
+                _, _, saved_owner, saved_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
+                default_name = 'mirror-' + saved_owner.replace('/', '-') + '-' + saved_name
+                matched_copy = next(
+                    (c for c in copies if c.get('name', default_name).lower() == destination.lower()),
+                    None,
+                )
+                if matched_copy is None:
+                    matched_copy = {'name': destination}
+                    copies.append(matched_copy)
+                targets = [matched_copy]
+            else:
+                targets = copies
+            entry['mirrors'][profile] = publish_mirror_route(copies)
+        for mirror in targets:
+            if visibility is not None:
+                mirror['visibility'] = visibility
+            if ignore_releases is True:
+                mirror['ignore_releases'] = True
+            elif ignore_releases is False:
+                mirror.pop('ignore_releases', None)
     normalize_config(candidate, selected_destination=destination_profile)
     changed = candidate != config
     if changed:
@@ -551,7 +572,7 @@ def add_to_config_pinned(config, source_urls, github_source, forgejo_source, dst
         validate_source_clone_url(source, name, metadata)
         return metadata
 
-    selected, seen = [], set()
+    selected, seen, matched_identities = [], set(), set()
     for source in normalized['repositories']:
         validate_source(source)
         name = source['name']
@@ -562,7 +583,8 @@ def add_to_config_pinned(config, source_urls, github_source, forgejo_source, dst
         for identity in requested:
             if _matches_owner(source, *identity[:3]) and name.lower() == identity[3]:
                 selected.append((source, name, target_name))
-    if len(selected) != len(requested):
+                matched_identities.add(identity)
+    if len(matched_identities) != len(requested):
         raise ValueError('selected repository not discovered in config')
     # Validate all source IDs before making any destination writes.
     prepared = []
@@ -645,7 +667,13 @@ def add_to_config_pinned(config, source_urls, github_source, forgejo_source, dst
             raise ValueError('source repository id changed')
         entry = next(e for e in candidate['repositories'] if tuple(x.lower() for x in parse_repo_url(e['source']['url'], source_type=e['source'].get('type'))) == (source['type'], source['base_url'].lower(), source['owner'].lower(), name.lower()))
         entry['source']['id'] = sid
-        entry['mirrors'][normalized['selected_destination']]['id'] = did
+        from repo_mirror.config_named import mirror_copies
+        target_name = destination_name(source, name)
+        default_name = destination_name({'type': source['type'], 'base_url': source['base_url'], 'owner': source['owner']}, name)
+        for copy_cfg in mirror_copies(entry['mirrors'][normalized['selected_destination']]):
+            if copy_cfg.get('name', default_name).lower() == target_name.lower():
+                copy_cfg['id'] = did
+                break
     # Re-read every destination after the batch, including pre-existing pins.
     for target, marker, expected in verified_destinations:
         current = get_existing(dst, target)
@@ -717,19 +745,23 @@ def remove_from_config(config, source_urls, *, destination_profile=None):
             discovered_by = entry.get('discovered_by')
             if isinstance(discovered_by, str) and discovered_by.lower() in rule_urls_to_remove:
                 rule_info = rule_by_url.get(discovered_by.lower())
-                mirror = entry['mirrors'].get(profile)
-                if mirror is not None and 'name' not in mirror and rule_info is not None:
-                    owner_rule, r_kind, _ = rule_info
-                    _, _, c_owner, c_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
-                    ov = next(
-                        (v for k, v in owner_rule.get('overrides', {}).items() if k.lower() == c_name.lower()),
-                        None,
-                    )
-                    prefix = owner_rule.get('destination_name_prefix') or ('mirror-' + c_owner.replace('/', '-'))
-                    effective_name = ov['name'] if (ov and 'name' in ov) else f'{prefix}-{c_name}'
-                    default_owner = c_owner.replace('/', '-') if r_kind == 'gitlab' else c_owner
-                    if effective_name != f'mirror-{default_owner}-{c_name}':
-                        mirror['name'] = effective_name
+                from repo_mirror.config_named import mirror_copies
+                raw_mirror = entry['mirrors'].get(profile)
+                if raw_mirror is not None and rule_info is not None:
+                    copies = mirror_copies(raw_mirror)
+                    if len(copies) == 1 and 'name' not in copies[0]:
+                        mirror = copies[0]
+                        owner_rule, r_kind, _ = rule_info
+                        _, _, c_owner, c_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
+                        ov = next(
+                            (v for k, v in owner_rule.get('overrides', {}).items() if k.lower() == c_name.lower()),
+                            None,
+                        )
+                        prefix = owner_rule.get('destination_name_prefix') or ('mirror-' + c_owner.replace('/', '-'))
+                        effective_name = ov['name'] if (ov and 'name' in ov) else f'{prefix}-{c_name}'
+                        default_owner = c_owner.replace('/', '-') if r_kind == 'gitlab' else c_owner
+                        if effective_name != f'mirror-{default_owner}-{c_name}':
+                            mirror['name'] = effective_name
                 entry.pop('discovered_by', None)
         kept_rules = []
         for rule in rules:

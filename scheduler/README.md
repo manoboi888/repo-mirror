@@ -1,6 +1,7 @@
 # Self-hosted Forgejo scheduler
 
 This directory runs scheduled and manual mirrors into a self-hosted Forgejo server.
+Each run mirrors branches, tags, releases, and release files for the selected destination (supporting both single-object and non-empty array `mirrors.<destination>` routes), and `auto_update.py` validates every copy before spawning workers. Removing a repository via `remove_from_config` deletes the entire selected destination route (all copies); per-copy deletion from the CLI is not supported.
 A Forgejo Actions workflow ([`forgejo-actions.yml`](forgejo-actions.yml)) invokes an installed copy of [`auto_update.py`](auto_update.py) alongside [`github_app.py`](github_app.py).
 On each run, `auto_update.py` fetches `refs/heads/main` from your trusted code remote, validates the manifest, and runs `repo_mirror.forgejo_schedule` from a fresh private snapshot.
 

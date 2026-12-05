@@ -458,51 +458,58 @@ def valid_manifest(sources, *, selected_destination=None):
                 rule = rules_by_url[discovered_by]
                 if kind != rule['type'] or base.lower() != rule['base_url'].lower() or owner.lower() != rule['owner'].lower():
                     return False
-            for dest_key_name, mirror in mirrors.items():
-                if not isinstance(mirror, dict) or set(mirror) - {'name', 'id', 'legacy', 'visibility', 'ignore_releases'} or not isinstance(source['url'], str):
+            for dest_key_name, raw_mirror in mirrors.items():
+                if isinstance(raw_mirror, dict):
+                    copy_list = [raw_mirror]
+                elif isinstance(raw_mirror, list) and raw_mirror:
+                    copy_list = raw_mirror
+                else:
                     return False
-                if mirror.get('visibility', 'private') not in ('private', 'public') or not isinstance(mirror.get('ignore_releases', False), bool):
-                    return False
-                dest_name = mirror.get('name', source['url'].rsplit('/', 1)[-1])
-                if 'discovered_by' in repo:
-                    rule = rules_by_url[repo['discovered_by']]
-                    ov = next((v for k, v in rule['overrides'].items() if k.lower() == name.lower()), None)
-                    planned_name = ov['name'] if ov and 'name' in ov else f"{rule['destination_name_prefix']}-{name}"
-                    if len(planned_name) > 100 or not _AUTO_DISCOVERY_NAME.fullmatch(planned_name) or planned_name in ('.', '..'):
+                for mirror in copy_list:
+                    if not isinstance(mirror, dict) or set(mirror) - {'name', 'id', 'legacy', 'visibility', 'ignore_releases'} or not isinstance(source['url'], str):
                         return False
-                    if 'name' in mirror:
-                        if mirror['name'] != planned_name and not (rule['type'] == 'gitlab' and _AUTO_DISCOVERY_GENERATED.fullmatch(mirror['name'])):
-                            return False
-                    else:
-                        if _AUTO_DISCOVERY_GENERATED.fullmatch(planned_name):
-                            return False
-                        dest_name = planned_name
-                if 'name' in mirror and isinstance(mirror['name'], str) and _AUTO_DISCOVERY_GENERATED.fullmatch(mirror['name']):
+                    if mirror.get('visibility', 'private') not in ('private', 'public') or not isinstance(mirror.get('ignore_releases', False), bool):
+                        return False
+                    dest_name = mirror.get('name', source['url'].rsplit('/', 1)[-1])
                     if 'discovered_by' in repo:
-                        rules_with_generated.add(repo['discovered_by'])
-                    if kind == 'gitlab':
-                        repo_origin = _origin_key(base)
-                        for rule in rules:
-                            if (
-                                rule['type'] == 'gitlab'
-                                and _origin_key(rule['base_url']) == repo_origin
-                                and rule['owner'].lower() == owner.lower()
-                            ):
-                                rules_with_generated.add(rule['url'])
-                item = {
-                    'url': source['url'],
-                    'destination_name': dest_name,
-                    '_identity': (base.lower(), owner.lower(), name.lower()),
-                }
-                if 'type' in source: item['source_type'] = source['type']
-                if 'id' in source: item['source_id'] = source['id']
-                if 'id' in mirror: item['destination_id'] = mirror['id']
-                if 'legacy' in mirror:
-                    legacy = mirror['legacy']
-                    if not isinstance(legacy, dict) or set(legacy) != {'url', 'name', 'signature'}:
-                        return False
-                    item.update(legacy_url=legacy['url'], legacy_destination_name=legacy['name'], signature=legacy['signature'])
-                converted_by_dest[dest_key_name].append(item)
+                        rule = rules_by_url[repo['discovered_by']]
+                        ov = next((v for k, v in rule['overrides'].items() if k.lower() == name.lower()), None)
+                        planned_name = ov['name'] if ov and 'name' in ov else f"{rule['destination_name_prefix']}-{name}"
+                        if len(planned_name) > 100 or not _AUTO_DISCOVERY_NAME.fullmatch(planned_name) or planned_name in ('.', '..'):
+                            return False
+                        if 'name' in mirror:
+                            if mirror['name'] != planned_name and not (rule['type'] == 'gitlab' and _AUTO_DISCOVERY_GENERATED.fullmatch(mirror['name'])):
+                                return False
+                        else:
+                            if _AUTO_DISCOVERY_GENERATED.fullmatch(planned_name):
+                                return False
+                            dest_name = planned_name
+                    if 'name' in mirror and isinstance(mirror['name'], str) and _AUTO_DISCOVERY_GENERATED.fullmatch(mirror['name']):
+                        if 'discovered_by' in repo:
+                            rules_with_generated.add(repo['discovered_by'])
+                        if kind == 'gitlab':
+                            repo_origin = _origin_key(base)
+                            for rule in rules:
+                                if (
+                                    rule['type'] == 'gitlab'
+                                    and _origin_key(rule['base_url']) == repo_origin
+                                    and rule['owner'].lower() == owner.lower()
+                                ):
+                                    rules_with_generated.add(rule['url'])
+                    item = {
+                        'url': source['url'],
+                        'destination_name': dest_name,
+                        '_identity': (base.lower(), owner.lower(), name.lower()),
+                    }
+                    if 'type' in source: item['source_type'] = source['type']
+                    if 'id' in source: item['source_id'] = source['id']
+                    if 'id' in mirror: item['destination_id'] = mirror['id']
+                    if 'legacy' in mirror:
+                        legacy = mirror['legacy']
+                        if not isinstance(legacy, dict) or set(legacy) != {'url', 'name', 'signature'}:
+                            return False
+                        item.update(legacy_url=legacy['url'], legacy_destination_name=legacy['name'], signature=legacy['signature'])
+                    converted_by_dest[dest_key_name].append(item)
         seen_identities_by_dest = {}
         for dest_key_name, items in converted_by_dest.items():
             dest_seen = _valid_route_items(items, named=True)
@@ -531,7 +538,8 @@ def valid_manifest(sources, *, selected_destination=None):
 
 
 def _valid_route_items(items, *, named):
-    identities, destinations = set(), set()
+    identities, destinations, dest_ids = set(), set(), set()
+    legacy_to_source = {}
     seen_identities_by_dest = {}
     for item in items:
         item_identity = item.pop('_identity', None) if isinstance(item, dict) else None
@@ -567,9 +575,24 @@ def _valid_route_items(items, *, named):
         if not valid_source(url, source_type) or not valid_source(old, source_type):
             return None
         source_names = {url.lower(), old.lower()}
-        if source_names & identities or names & destinations:
+        if named:
+            if (old.lower() != url.lower() and (
+                old.lower() in identities
+                or legacy_to_source.get(old.lower()) not in (None, url.lower())
+            )) or (url.lower() in legacy_to_source and legacy_to_source[url.lower()] != url.lower()):
+                return None
+        elif source_names & identities:
             return None
+        if names & destinations:
+            return None
+        if isinstance(item, dict) and 'destination_id' in item:
+            did = item['destination_id']
+            if did in dest_ids:
+                return None
+            dest_ids.add(did)
         identities.update(source_names)
+        if old.lower() != url.lower():
+            legacy_to_source[old.lower()] = url.lower()
         destinations.update(names)
         if item_identity is not None:
             for dest_key in names:

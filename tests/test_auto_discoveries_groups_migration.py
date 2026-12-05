@@ -264,7 +264,7 @@ class GeneratedNameAndPrefixMigrationTests(unittest.TestCase):
             'repositories': [
                 {
                     'source': {'type': 'gitlab', 'url': 'https://gitlab.com/team/sub/existing', 'id': 42},
-                    'mirrors': {'forgejo-local': {'name': existing_name, 'id': 7001}},
+                    'mirrors': {'forgejo-local': {'name': existing_name, 'id': 7099}},
                 }
             ],
         }

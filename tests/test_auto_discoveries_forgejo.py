@@ -709,7 +709,7 @@ class ForgejoScheduleIntegrationTests(unittest.TestCase):
     def test_scheduler_runs_onboarding_against_forgejo_control_repo_before_workers(self):
         orphan_child = {
             'source': {'url': 'https://github.com/Alice/gone', 'id': 99},
-            'mirrors': {'forgejo-local': {'name': 'mirror-Alice-gone', 'id': 7001, 'visibility': 'private'}},
+            'mirrors': {'forgejo-local': {'name': 'mirror-Alice-gone', 'id': 7099, 'visibility': 'private'}},
             'discovered_by': 'https://github.com/Alice',
         }
         doc = _base_doc([{'url': 'https://github.com/Alice'}], [orphan_child])

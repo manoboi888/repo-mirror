@@ -82,7 +82,7 @@ class FakeDestinationAPI:
         self.repos = dict(existing or {})
         self.actions = {}
         self.calls = []
-        self._next_id = max([5000, *(r.get("id", 0) for r in self.repos.values() if isinstance(r, dict))])
+        self._next_id = max([9000, *(r.get("id", 0) for r in self.repos.values() if isinstance(r, dict))])
         self.fail_on_create = None
         self.fail_on_patch = None
         self.patch_response_override = None

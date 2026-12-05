@@ -6,6 +6,7 @@ freshness guarantee.
 """
 from copy import deepcopy
 
+from repo_mirror.config_named import MULTI_COPY_TRANSITION_MESSAGE, mirror_copies
 from repo_mirror.forgejo_sync import parse_manifest, parse_source, verify_source_pin
 from repo_mirror.migration_attestation import forgejo_claim, sign, verify
 from repo_mirror.sources import verified_source_identity
@@ -21,6 +22,15 @@ def prepare_source_transition(config, index, metadata, port, owner, secret, *, s
     if index >= len(entries):
         raise ValueError('repository index out of range')
     entry = entries[index]
+    entry_map = []
+    for raw_i, repo in enumerate(config['repositories']):
+        if profile in repo.get('mirrors', {}):
+            copies = mirror_copies(repo['mirrors'][profile])
+            for _ in copies:
+                entry_map.append((raw_i, len(copies)))
+    raw_index, copy_count = entry_map[index]
+    if copy_count > 1:
+        raise ValueError(MULTI_COPY_TRANSITION_MESSAGE)
     if 'source_id' not in entry or 'destination_id' not in entry:
         raise ValueError('both original repository IDs must be pinned')
     if 'legacy_identity' in entry:
@@ -35,10 +45,8 @@ def prepare_source_transition(config, index, metadata, port, owner, secret, *, s
     if new_url == old_url:
         return deepcopy(config)
     candidate = deepcopy(config)
-    raw_indexes = [i for i, repo in enumerate(candidate['repositories']) if profile in repo.get('mirrors', {})]
-    raw_index = raw_indexes[index]
     repository = candidate['repositories'][raw_index]
-    mirror = repository['mirrors'][profile]
+    mirror = mirror_copies(repository['mirrors'][profile])[0]
     original_url = entry.get('legacy_url', old_url)
     original_name = entry.get('legacy_destination_name', entry['destination_name'])
     repository['source']['url'] = new_url

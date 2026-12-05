@@ -115,8 +115,17 @@ class FailureJournal:
             return self._last_failures.copy()
 
     @staticmethod
-    def key(source, name, owner, tag, asset):
+    def key(source, name, owner, tag, asset, *, destination_name=None, destination_id=None):
+        mirror = source.get("mirror") if isinstance(source.get("mirror"), dict) else {}
+        dest_name = destination_name if destination_name is not None else mirror.get("name")
+        dest_id = destination_id if destination_id is not None else (
+            mirror.get("destination_id") if mirror.get("destination_id") is not None else mirror.get("id")
+        )
         identity = [source["type"], source["base_url"].rstrip("/").lower(), source["owner"], name, owner, tag]
+        if dest_name is not None:
+            identity.append(dest_name)
+        if dest_id is not None:
+            identity.append(dest_id)
         digest = lambda value: hashlib.sha256(
             json.dumps(value, ensure_ascii=True, separators=(",", ":")).encode()
         ).hexdigest()
