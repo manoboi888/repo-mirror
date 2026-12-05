@@ -20,6 +20,24 @@ _OVERRIDE_KEYS = frozenset({'name', 'visibility', 'ignore_releases'})
 _GENERATED = re.compile(r'gitlab-[0-9a-f]{24}', re.IGNORECASE)
 
 
+def mirror_copies(raw_route, *, invalid_message='invalid mirror settings'):
+    """Normalize a destination route (single object or non-empty list) to a list of copy dicts."""
+    if isinstance(raw_route, dict):
+        return [raw_route]
+    if isinstance(raw_route, list):
+        if not raw_route:
+            raise ValueError('at least one destination mirror is required')
+        return list(raw_route)
+    raise ValueError(invalid_message)
+
+
+def publish_mirror_route(copies):
+    """Return a bare object for one copy or a list for two or more copies."""
+    if len(copies) == 1:
+        return copies[0]
+    return list(copies)
+
+
 def _normalize_auto_discoveries(raw_rules):
     """Validate and normalize top-level ``auto_discoveries`` rules."""
     from repo_mirror.adhoc import parse_owner_url
@@ -177,6 +195,7 @@ def normalize_config(config, *, selected_destination=None):
     from repo_mirror.sources import destination_name, validate_source
     entries, seen = [], set()
     seen_destinations = {dest_name: {} for dest_name in destinations}
+    seen_dest_ids = {dest_name: set() for dest_name in destinations}
     skipped_repositories = 0
     for entry in repositories:
         if (
@@ -204,55 +223,61 @@ def normalize_config(config, *, selected_destination=None):
             rule = rules_by_url[discovered_by]
             if kind != rule['type'] or base.lower() != rule['base_url'].lower() or owner.lower() != rule['owner'].lower():
                 raise ValueError('discovered_by source mismatch')
-        for dest_key_name, mirror in mirrors.items():
-            if not isinstance(mirror, dict) or set(mirror) - {'name', 'id', 'visibility', 'legacy', 'ignore_releases'}:
-                raise ValueError('invalid mirror settings')
-            if 'ignore_releases' in mirror and not isinstance(mirror['ignore_releases'], bool):
-                raise ValueError('invalid mirror settings')
-            mapping = {k: v for k, v in mirror.items() if k in ('name', 'visibility', 'legacy', 'ignore_releases')}
-            if 'id' in source:
-                mapping['source_id'] = source['id']
-            if 'id' in mirror:
-                mapping['destination_id'] = mirror['id']
-            item = {'type': kind, 'base_url': base, 'owner': owner, 'name': name}
-            if mapping:
-                item['mirror'] = mapping
-            validate_source(item)
-            if 'discovered_by' in entry:
-                rule = rules_by_url[entry['discovered_by']]
-                ov = next((v for k, v in rule['overrides'].items() if k.lower() == name.lower()), None)
-                planned_name = ov['name'] if ov and 'name' in ov else f"{rule['destination_name_prefix']}-{name}"
-                if len(planned_name) > 100 or not NAME.fullmatch(planned_name) or planned_name in ('.', '..'):
-                    raise ValueError('invalid destination repository name')
-                if 'name' in mirror:
-                    dest_name = mirror['name']
-                    if dest_name != planned_name and not (rule['type'] == 'gitlab' and _GENERATED.fullmatch(dest_name)):
-                        raise ValueError('discovered_by destination name mismatch')
-                else:
-                    if _GENERATED.fullmatch(planned_name):
+        for dest_key_name, raw_mirror in mirrors.items():
+            for mirror in mirror_copies(raw_mirror):
+                if not isinstance(mirror, dict) or set(mirror) - {'name', 'id', 'visibility', 'legacy', 'ignore_releases'}:
+                    raise ValueError('invalid mirror settings')
+                if 'ignore_releases' in mirror and not isinstance(mirror['ignore_releases'], bool):
+                    raise ValueError('invalid mirror settings')
+                mapping = {k: v for k, v in mirror.items() if k in ('name', 'visibility', 'legacy', 'ignore_releases')}
+                if 'id' in source:
+                    mapping['source_id'] = source['id']
+                if 'id' in mirror:
+                    mapping['destination_id'] = mirror['id']
+                item = {'type': kind, 'base_url': base, 'owner': owner, 'name': name}
+                if mapping:
+                    item['mirror'] = mapping
+                validate_source(item)
+                if 'discovered_by' in entry:
+                    rule = rules_by_url[entry['discovered_by']]
+                    ov = next((v for k, v in rule['overrides'].items() if k.lower() == name.lower()), None)
+                    planned_name = ov['name'] if ov and 'name' in ov else f"{rule['destination_name_prefix']}-{name}"
+                    if len(planned_name) > 100 or not NAME.fullmatch(planned_name) or planned_name in ('.', '..'):
                         raise ValueError('invalid destination repository name')
-                    dest_name = planned_name
-                item['discovered_by'] = entry['discovered_by']
-            else:
-                dest_name = destination_name(item, name)
-            if 'name' in mirror and isinstance(mirror['name'], str) and _GENERATED.fullmatch(mirror['name']):
-                if entry.get('discovered_by') in explicit_prefix_urls or (
-                    kind == 'gitlab'
-                    and any(
-                        r['type'] == 'gitlab'
-                        and group_origin_key(r['base_url']) == group_origin_key(base)
-                        and r['owner'].lower() == owner.lower()
-                        for r in explicit_prefix_rules
-                    )
-                ):
-                    raise ValueError(PREFIX_WITH_GENERATED_MESSAGE)
-            dest_name_key = dest_name.lower()
-            dest_seen = seen_destinations[dest_key_name]
-            if dest_name_key in dest_seen:
-                raise ValueError('duplicate destination repository')
-            dest_seen[dest_name_key] = identity
-            if dest_key_name == profile:
-                entries.append(item)
+                    if 'name' in mirror:
+                        dest_name = mirror['name']
+                        if dest_name != planned_name and not (rule['type'] == 'gitlab' and _GENERATED.fullmatch(dest_name)):
+                            raise ValueError('discovered_by destination name mismatch')
+                    else:
+                        if _GENERATED.fullmatch(planned_name):
+                            raise ValueError('invalid destination repository name')
+                        dest_name = planned_name
+                    item['discovered_by'] = entry['discovered_by']
+                else:
+                    dest_name = destination_name(item, name)
+                if 'name' in mirror and isinstance(mirror['name'], str) and _GENERATED.fullmatch(mirror['name']):
+                    if entry.get('discovered_by') in explicit_prefix_urls or (
+                        kind == 'gitlab'
+                        and any(
+                            r['type'] == 'gitlab'
+                            and group_origin_key(r['base_url']) == group_origin_key(base)
+                            and r['owner'].lower() == owner.lower()
+                            for r in explicit_prefix_rules
+                        )
+                    ):
+                        raise ValueError(PREFIX_WITH_GENERATED_MESSAGE)
+                dest_name_key = dest_name.lower()
+                dest_seen = seen_destinations[dest_key_name]
+                if dest_name_key in dest_seen:
+                    raise ValueError('duplicate destination repository')
+                dest_seen[dest_name_key] = identity
+                if 'id' in mirror:
+                    dest_id = mirror['id']
+                    if dest_id in seen_dest_ids[dest_key_name]:
+                        raise ValueError('duplicate destination repository ID')
+                    seen_dest_ids[dest_key_name].add(dest_id)
+                if dest_key_name == profile:
+                    entries.append(item)
         if profile not in mirrors:
             skipped_repositories += 1
     for rule in normalized_rules:

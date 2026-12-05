@@ -96,7 +96,7 @@ Minimal valid starter `config.json` for a GitHub source into a personal GitHub m
 
 ### `repositories`
 
-List each source repository and its single mirror route.
+List each source repository and its destination routes (`mirrors.<destination>`). Each destination route may be either one mirror object or a non-empty array of mirror objects (multiple independent copies to the same destination, each with a unique `name` and `id` within that destination).
 Default mirror names are `mirror-<owner>-<repo>` on GitHub and `<repo>` for explicit entries on Forgejo (`auto_discoveries`-inducted Forgejo entries default to `mirror-<owner>-<repo>`, and nested GitLab owners replace `/` with `-`); visibility defaults to `"private"`.
 Optional positive integer `id` fields pin source and destination identities.
 On both runners with an authoritative store, if a pinned GitHub or Forgejo source is deleted (HTTP 404 on its pinned `source.id`) and recreated at the same URL with shared commit lineage and a pinned `mirrors.<profile>.id`, the runner automatically archives the old mirror, creates a fresh destination, and re-pins both IDs before mirroring (on the Forgejo runner, sweeping GitHub sources requires App credentials or `GITHUB_TOKEN`; GitLab sources stay fail-closed on both runners).
@@ -196,7 +196,7 @@ See [docs/operations.md](docs/operations.md#wipe-protection-and-large-repository
 ## Day-two operations
 
 - **Schedules:** The GitHub workflow runs every 3 hours (UTC). GitHub disables scheduled workflows in public repositories after 60 days of inactivity.
-- **Manual runs:** Both workflows accept six inputs (`input_01_*`..`input_06_*` on Forgejo): `source_urls` (comma-separated exact HTTPS URLs; blank mirrors everything; owner URLs are accepted on GitHub only, not Forgejo), `add_to_config`, `destination_name` (one repository URL only), `visibility` (new destinations only), `remove_from_config` (updates config only; never deletes mirrors), and `ignore_releases`.
+- **Manual runs:** Both workflows accept six inputs (`input_01_*`..`input_06_*` on Forgejo): `source_urls` (comma-separated exact HTTPS URLs; blank mirrors everything; owner URLs are accepted on GitHub only, not Forgejo), `add_to_config`, `destination_name` (one repository URL only), `visibility` (new destinations only), `remove_from_config` (updates config only, removing the whole selected destination route including all copies; per-copy delete from the CLI is not supported; never deletes mirrors), and `ignore_releases`.
 - **Failures and retries:** A failed repository or release does not stop the rest of the batch. Failed uploads are recorded as hashed entries in `failures.json` (or per-destination Forgejo retry journals) and retried on the next run. Explicit source-recreate recoveries emit `source recreated source_id=... new_id=... archive=...` on both runners and append `recovered=N` (GitHub) or `, N recovered` (Forgejo) to the batch summary when `N > 0`.
 - **Inactive sources:** Completed repositories with no commit, tag, or release activity for 365 days (configurable via `--inactive-after-days` when invoking `mirror.py` or `forgejo_sync.py` directly; `0` disables) are reported as warnings.
 - **Where to look:**

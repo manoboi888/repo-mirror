@@ -148,7 +148,7 @@ def parse_source(value, source_type=None):
 def _normalize_named_by_destination(sources, *, selected_destination=None):
     from repo_mirror.adhoc import parse_repo_url
     from repo_mirror.authentications import select_destination, validate_destinations
-    from repo_mirror.config_named import GRAPHQL_CONFIG_KEY, _GENERATED, _normalize_auto_discoveries
+    from repo_mirror.config_named import GRAPHQL_CONFIG_KEY, _GENERATED, _normalize_auto_discoveries, mirror_copies
     from repo_mirror.constants import NAME
     from repo_mirror.gitlab_onboarding_forgejo import PREFIX_WITH_GENERATED_MESSAGE, group_origin_key, translate_groups
     from repo_mirror.host_limits import CONFIG_KEY
@@ -176,6 +176,7 @@ def _normalize_named_by_destination(sources, *, selected_destination=None):
     by_dest = {dest_name: [] for dest_name in destinations}
     seen_sources = set()
     seen_destinations = {dest_name: {} for dest_name in destinations}
+    seen_dest_ids = {dest_name: set() for dest_name in destinations}
     for repo in repositories:
         if (
             not isinstance(repo, dict)
@@ -202,64 +203,72 @@ def _normalize_named_by_destination(sources, *, selected_destination=None):
             rule = rules_by_url[discovered_by]
             if kind != rule['type'] or base.lower() != rule['base_url'].lower() or owner.lower() != rule['owner'].lower():
                 raise ValueError('discovered_by source mismatch')
-        for dest_key_name, mirror in mirrors.items():
-            if not isinstance(mirror, dict) or set(mirror) - {'name', 'id', 'legacy', 'ignore_releases', 'visibility'}:
-                raise ValueError('unsupported mirror mapping')
-            if 'ignore_releases' in mirror and not isinstance(mirror['ignore_releases'], bool):
-                raise ValueError('unsupported mirror mapping')
-            item = {'url': source['url'], 'destination_name': mirror.get('name', source['url'].rsplit('/', 1)[-1])}
-            if mirror.get('ignore_releases') is True:
-                item['ignore_releases'] = True
-            if 'visibility' in mirror:
-                if mirror['visibility'] not in ('private', 'public'):
-                    raise ValueError('invalid mirror visibility')
-                item['visibility'] = mirror['visibility']
-            if 'type' in source: item['source_type'] = source['type']
-            if 'id' in source: item['source_id'] = source['id']
-            if 'id' in mirror: item['destination_id'] = mirror['id']
-            if 'legacy' in mirror:
-                legacy = mirror['legacy']
-                if not isinstance(legacy, dict) or set(legacy) != {'url', 'name', 'signature'}:
-                    raise ValueError('invalid legacy mapping')
-                item.update(legacy_url=legacy['url'], legacy_destination_name=legacy['name'], signature=legacy['signature'])
-            if 'discovered_by' in repo:
-                rule = rules_by_url[repo['discovered_by']]
-                ov = next((v for k, v in rule['overrides'].items() if k.lower() == name.lower()), None)
-                planned_name = ov['name'] if ov and 'name' in ov else f"{rule['destination_name_prefix']}-{name}"
-                if len(planned_name) > 100 or not NAME.fullmatch(planned_name) or planned_name in ('.', '..'):
-                    raise ValueError('invalid destination repository name')
-                if 'name' in mirror:
-                    dest_name = mirror['name']
-                    if dest_name != planned_name and not (rule['type'] == 'gitlab' and _GENERATED.fullmatch(dest_name)):
-                        raise ValueError('discovered_by destination name mismatch')
-                else:
-                    if _GENERATED.fullmatch(planned_name):
+        for dest_key_name, raw_mirror in mirrors.items():
+            for mirror in mirror_copies(raw_mirror, invalid_message='unsupported mirror mapping'):
+                if not isinstance(mirror, dict) or set(mirror) - {'name', 'id', 'legacy', 'ignore_releases', 'visibility'}:
+                    raise ValueError('unsupported mirror mapping')
+                if 'ignore_releases' in mirror and not isinstance(mirror['ignore_releases'], bool):
+                    raise ValueError('unsupported mirror mapping')
+                item = {'url': source['url'], 'destination_name': mirror.get('name', source['url'].rsplit('/', 1)[-1])}
+                if mirror.get('ignore_releases') is True:
+                    item['ignore_releases'] = True
+                if 'visibility' in mirror:
+                    if mirror['visibility'] not in ('private', 'public'):
+                        raise ValueError('invalid mirror visibility')
+                    item['visibility'] = mirror['visibility']
+                if 'type' in source: item['source_type'] = source['type']
+                if 'id' in source: item['source_id'] = source['id']
+                if 'id' in mirror: item['destination_id'] = mirror['id']
+                if 'legacy' in mirror:
+                    legacy = mirror['legacy']
+                    if not isinstance(legacy, dict) or set(legacy) != {'url', 'name', 'signature'}:
+                        raise ValueError('invalid legacy mapping')
+                    item.update(legacy_url=legacy['url'], legacy_destination_name=legacy['name'], signature=legacy['signature'])
+                if 'discovered_by' in repo:
+                    rule = rules_by_url[repo['discovered_by']]
+                    ov = next((v for k, v in rule['overrides'].items() if k.lower() == name.lower()), None)
+                    planned_name = ov['name'] if ov and 'name' in ov else f"{rule['destination_name_prefix']}-{name}"
+                    if len(planned_name) > 100 or not NAME.fullmatch(planned_name) or planned_name in ('.', '..'):
                         raise ValueError('invalid destination repository name')
-                    item['destination_name'] = planned_name
-                item['discovered_by'] = repo['discovered_by']
-            if 'name' in mirror and isinstance(mirror['name'], str) and _GENERATED.fullmatch(mirror['name']):
-                if repo.get('discovered_by') in explicit_prefix_urls or (
-                    kind == 'gitlab'
-                    and any(
-                        r['type'] == 'gitlab'
-                        and group_origin_key(r['base_url']) == group_origin_key(base)
-                        and r['owner'].lower() == owner.lower()
-                        for r in explicit_prefix_rules
-                    )
-                ):
-                    raise ValueError(PREFIX_WITH_GENERATED_MESSAGE)
-            dest_key = item['destination_name'].lower()
-            dest_seen = seen_destinations[dest_key_name]
-            if dest_key in dest_seen:
-                raise ValueError('conflicting destination')
-            dest_seen[dest_key] = identity
-            if 'legacy_destination_name' in item and isinstance(item['legacy_destination_name'], str):
-                legacy_key = item['legacy_destination_name'].lower()
-                existing_legacy_id = dest_seen.get(legacy_key)
-                if existing_legacy_id is not None and existing_legacy_id != identity:
+                    if 'name' in mirror:
+                        dest_name = mirror['name']
+                        if dest_name != planned_name and not (rule['type'] == 'gitlab' and _GENERATED.fullmatch(dest_name)):
+                            raise ValueError('discovered_by destination name mismatch')
+                    else:
+                        if _GENERATED.fullmatch(planned_name):
+                            raise ValueError('invalid destination repository name')
+                        item['destination_name'] = planned_name
+                    item['discovered_by'] = repo['discovered_by']
+                if 'name' in mirror and isinstance(mirror['name'], str) and _GENERATED.fullmatch(mirror['name']):
+                    if repo.get('discovered_by') in explicit_prefix_urls or (
+                        kind == 'gitlab'
+                        and any(
+                            r['type'] == 'gitlab'
+                            and group_origin_key(r['base_url']) == group_origin_key(base)
+                            and r['owner'].lower() == owner.lower()
+                            for r in explicit_prefix_rules
+                        )
+                    ):
+                        raise ValueError(PREFIX_WITH_GENERATED_MESSAGE)
+                dest_key = item['destination_name'].lower()
+                dest_seen = seen_destinations[dest_key_name]
+                if dest_key in dest_seen:
                     raise ValueError('conflicting destination')
-                dest_seen[legacy_key] = identity
-            by_dest[dest_key_name].append(item)
+                dest_seen[dest_key] = identity
+                if 'id' in mirror:
+                    dest_id = mirror['id']
+                    if type(dest_id) is not int or dest_id <= 0:
+                        raise ValueError('invalid repository ID')
+                    if dest_id in seen_dest_ids[dest_key_name]:
+                        raise ValueError('duplicate destination repository ID')
+                    seen_dest_ids[dest_key_name].add(dest_id)
+                if 'legacy_destination_name' in item and isinstance(item['legacy_destination_name'], str):
+                    legacy_key = item['legacy_destination_name'].lower()
+                    existing_legacy_id = dest_seen.get(legacy_key)
+                    if existing_legacy_id is not None and existing_legacy_id != identity:
+                        raise ValueError('conflicting destination')
+                    dest_seen[legacy_key] = identity
+                by_dest[dest_key_name].append(item)
     for rule in normalized_rules:
         for repo_key, ov in rule['overrides'].items():
             ov_identity = (rule['base_url'].lower(), rule['owner'].lower(), repo_key.lower())
@@ -279,7 +288,8 @@ def normalize_named(sources, *, selected_destination=None):
 
 
 def _validate_manifest_items(sources, *, named):
-    entries, identities, destinations, legacy_identities = [], set(), set(), set()
+    entries, identities, destinations, legacy_identities, dest_ids = [], set(), set(), set(), set()
+    legacy_to_source = {}
     for item in sources:
         if isinstance(item, str):
             url = item
@@ -327,12 +337,25 @@ def _validate_manifest_items(sources, *, named):
         old_identity = entry.get('legacy_identity', identity).lower()
         names = {entry['destination_name'].lower(), entry.get('legacy_destination_name', entry['destination_name']).lower()}
         source_names = {identity.lower(), old_identity}
-        if source_names & (identities | legacy_identities):
+        if named:
+            if (old_identity != identity.lower() and (
+                old_identity in identities
+                or legacy_to_source.get(old_identity) not in (None, identity.lower())
+            )) or (identity.lower() in legacy_to_source and legacy_to_source[identity.lower()] != identity.lower()):
+                raise ValueError('duplicate configured source')
+        elif source_names & (identities | legacy_identities):
             raise ValueError('duplicate configured source')
         if names & destinations:
             raise ValueError('conflicting destination')
+        if 'destination_id' in entry:
+            did = entry['destination_id']
+            if did in dest_ids:
+                raise ValueError('duplicate destination repository ID')
+            dest_ids.add(did)
         identities.add(identity.lower())
         legacy_identities.add(old_identity)
+        if old_identity != identity.lower():
+            legacy_to_source[old_identity] = identity.lower()
         destinations.update(names)
         entries.append(entry)
     return entries
@@ -511,6 +534,7 @@ def main(argv=None):
     parser.add_argument('--ignore-releases', action='store_true',
                         help='skip release synchronization for the requested --source URLs on this run only')
     parser.add_argument('--destination', default=None, help='selected destination profile name')
+    parser.add_argument('--destination-name', default=None, help=argparse.SUPPRESS)
     parser.add_argument('--isolated-dispatch-journal', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--no-dispatch-relocation', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -528,15 +552,20 @@ def main(argv=None):
         with open(args.config, encoding='utf-8') as stream:
             configured = json.load(stream, object_pairs_hook=unique_pairs)
         entries = parse_manifest(configured, selected_destination=selected_destination)
-        by_url = {entry['url']: entry for entry in entries}
+        entries_by_url = {}
+        for entry in entries:
+            entries_by_url.setdefault(entry['url'], []).append(entry)
         if args.asset_max_bytes is None and any(
-                s in by_url and (by_url[s].get('source_type') == 'gitlab' or s.startswith('https://gitlab.com/'))
+                s in entries_by_url and any(
+                    e.get('source_type') == 'gitlab' or s.startswith('https://gitlab.com/')
+                    for e in entries_by_url[s]
+                )
                 for s in args.source):
             raise ValueError('Forgejo asset byte limit must be configured')
-        requested = [parse_source(s, by_url[s].get('source_type')) if s in by_url else parse_source(s) for s in args.source]
+        requested = [parse_source(s, entries_by_url[s][0].get('source_type')) if s in entries_by_url else parse_source(s) for s in args.source]
         if len(set(x.lower() for x in requested)) != len(requested):
             raise ValueError('duplicate requested source')
-        if any(s not in by_url for s in args.source):
+        if any(s not in entries_by_url for s in args.source):
             raise ValueError('requested source not exactly configured')
         selected_dest_name = None
         if isinstance(configured, dict):
@@ -557,7 +586,10 @@ def main(argv=None):
                     raise ValueError('destination account type mismatch')
             if 'account_type' in settings and (settings['account_type'] == 'organization') != args.organization:
                 raise ValueError('destination account type mismatch')
-        mappings = {entry['identity']: entry for entry in entries if isinstance(configured, dict) or 'source_id' in entry}
+        mappings = {}
+        for entry in entries:
+            if isinstance(configured, dict) or 'source_id' in entry:
+                mappings.setdefault(entry['identity'], []).append(entry)
         secret, secret_id = read_secure_file(args.timestamp_secret_file)
         secret = secret.strip()
         if not secret or any(c in secret for c in ('\n', '\r', '\x00')):
@@ -565,9 +597,10 @@ def main(argv=None):
         if len(secret.encode('utf-8')) < 32:
             raise ValueError('recovery secret too short')
         from repo_mirror.migration_attestation import forgejo_claim, verify
-        for entry in mappings.values():
-            if 'legacy_identity' in entry:
-                verify(forgejo_claim(entry, args.port, args.owner), entry['signature'], secret)
+        for entry_list in mappings.values():
+            for entry in entry_list:
+                if 'legacy_identity' in entry:
+                    verify(forgejo_claim(entry, args.port, args.owner), entry['signature'], secret)
         local_token, local_id = read_secure_file(args.token_file)
         local_token = local_token.strip()
         if local_id == secret_id:
@@ -623,16 +656,25 @@ def main(argv=None):
         if selected_dest_name is not None:
             sync_options['selected_destination'] = selected_dest_name
         for identity in requested:
-            entry = mappings.get(identity)
-            lock_targets = ([entry['destination_name'], entry.get('legacy_destination_name', entry['destination_name'])] if entry else [identity])
-            with destination_locks(args.port, args.owner, lock_targets):
-                with journal_lock(args.journal_dir, shared=True) as journal_dir:
-                    if entry:
-                        result |= _sync_requested(args, [identity], dest, token, dest_token, secret, journal_dir,
-                                                  mappings={identity: entry},
-                                                  configured=configured if isinstance(configured, dict) else None,
-                                                  **sync_options)
-                    else:
+            copies = mappings.get(identity)
+            if copies:
+                if args.destination_name is not None:
+                    copies = [c for c in copies if c['destination_name'] == args.destination_name]
+                    if not copies:
+                        raise ValueError('requested source not exactly configured')
+                for entry in copies:
+                    lock_targets = [entry['destination_name'], entry.get('legacy_destination_name', entry['destination_name'])]
+                    with destination_locks(args.port, args.owner, lock_targets):
+                        with journal_lock(args.journal_dir, shared=True) as journal_dir:
+                            result |= _sync_requested(args, [identity], dest, token, dest_token, secret, journal_dir,
+                                                      mappings={identity: entry},
+                                                      configured=configured if isinstance(configured, dict) else None,
+                                                      **sync_options)
+            else:
+                if args.destination_name is not None:
+                    raise ValueError('requested source not exactly configured')
+                with destination_locks(args.port, args.owner, [identity]):
+                    with journal_lock(args.journal_dir, shared=True) as journal_dir:
                         result |= _sync_requested(args, [identity], dest, token, dest_token, secret, journal_dir,
                                                   **sync_options)
         return result
