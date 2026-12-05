@@ -143,6 +143,7 @@ Operators must inspect the authoritative config and every attempted destination 
 ## Security
 
 - **Owner identity and login reuse:** Pinning the numeric owner/group `id` ensures a login swap fails closed (`source owner identity mismatch`). Pin checks and creation/Actions requests remain separate HTTP calls and are not atomic against concurrent replacement.
+- **One copy per rule:** Auto-discovery creates one copy under the selected destination and never duplicates an existing route (whether single-object or array).
 - **Destination name collisions:** Before creating any destination, onboarding checks case-insensitive uniqueness across all existing, legacy (`mirrors.<profile>.legacy`), and newly planned destination names, verifies 404 remotely, and rejects names over 100 chars or outside `NAME`.
 - **Origin and credential boundaries:** `SourceAPI.restrict_origin`, `GitLabSourceAdapter`, and `PublicForgejoSourceAdapter` prevent cross-origin redirects and credential leakage. On Forgejo, `visibility: "public"` forces anonymous GitHub source reads and verifies `private is False`. Log output uses `safe_label` and fixed error strings, never printing URLs or raw exceptions.
 

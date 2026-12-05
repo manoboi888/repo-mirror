@@ -15,6 +15,7 @@ from urllib.parse import quote, urlparse
 from repo_mirror.adhoc import parse_repo_url
 from repo_mirror.auto_discoveries_onboarding import _confirm_source_deleted, _utc_timestamp
 from repo_mirror.config_json import unique_pairs
+from repo_mirror.config_named import MULTI_COPY_TRANSITION_MESSAGE, mirror_copies
 from repo_mirror.constants import GITHUB, NAME
 from repo_mirror.git_sync import archive_name
 from repo_mirror.gitlab_onboarding_forgejo import group_origin_key
@@ -496,7 +497,21 @@ def recover_recreated_sources(
             )
             continue
 
-        mirror_cfg = raw_entry["mirrors"][profile]
+        raw_mirror = raw_entry["mirrors"][profile]
+        copies = mirror_copies(raw_mirror)
+        if len(copies) > 1:
+            conflicts.append(
+                RecreateConflict(
+                    src_owner,
+                    src_name,
+                    pinned_id,
+                    MULTI_COPY_TRANSITION_MESSAGE,
+                    source_type=src_type,
+                    base_url=src_base,
+                )
+            )
+            continue
+        mirror_cfg = copies[0]
         if "legacy" in mirror_cfg:
             conflicts.append(
                 RecreateConflict(
@@ -719,14 +734,16 @@ def recover_recreated_sources(
 
             doc = json.loads(config_bytes, object_pairs_hook=unique_pairs)
             entry = doc["repositories"][raw_index]
+            entry_copies = mirror_copies(entry["mirrors"][profile])
             if (
                 entry["source"]["url"] != raw_entry["source"]["url"]
                 or entry["source"].get("id") != pinned_id
-                or entry["mirrors"][profile].get("id") != old_dest_id
+                or len(entry_copies) != 1
+                or entry_copies[0].get("id") != old_dest_id
             ):
                 raise ValueError("authoritative configuration differs from checkout")
             entry["source"]["id"] = new_id
-            entry["mirrors"][profile]["id"] = new_dest_id
+            entry_copies[0]["id"] = new_dest_id
             destination_adapter.validate_config(doc)
             after = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             resolved_store.publish(sha, after)

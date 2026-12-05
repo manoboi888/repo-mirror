@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from repo_mirror.adhoc import parse_repo_url
 from repo_mirror.config_json import LEGACY_CONFIG_ERROR, is_legacy_config
-from repo_mirror.config_named import GRAPHQL_CONFIG_KEY
+from repo_mirror.config_named import GRAPHQL_CONFIG_KEY, mirror_copies, publish_mirror_route
 from repo_mirror.destination_profile import validate_runtime
 from repo_mirror.forgejo_sync import parse_manifest, parse_source
 from repo_mirror.gitlab_onboarding_forgejo import validate_groups
@@ -143,7 +143,7 @@ def _pin_runtime_gitlab(repos, profile, selected, source_lookup):
         source = repo['source']
         if kind != 'gitlab' or 'id' in source:
             continue
-        if 'id' in repo['mirrors'][profile] or not callable(source_lookup):
+        if any('id' in copy_cfg for copy_cfg in mirror_copies(repo['mirrors'][profile])) or not callable(source_lookup):
             raise DispatchError('one-time GitLab mirror requires a verified source ID')
         source['id'] = _id(source_lookup(source['url'], kind))
         pin = _source_pin(source)
@@ -162,15 +162,16 @@ def _pin_additions(repos, profile, selected, source_lookup, prepare_destination)
     for repo in repos:
         if id(repo) in selected_ids or profile not in repo['mirrors']:
             continue
-        source, mirror = repo['source'], repo['mirrors'][profile]
+        source = repo['source']
         if 'id' in source:
             sources.add(_source_pin(source))
-        if 'id' in mirror:
-            destinations.add(mirror['id'])
+        for mirror in mirror_copies(repo['mirrors'][profile]):
+            if 'id' in mirror:
+                destinations.add(mirror['id'])
 
     prepared = []
     for repo, kind in selected:
-        source, mirror = repo['source'], repo['mirrors'][profile]
+        source = repo['source']
         sid = _id(source_lookup(source['url'], kind))
         if source.get('id', sid) != sid:
             raise DispatchError('source repository ID mismatch')
@@ -178,18 +179,19 @@ def _pin_additions(repos, profile, selected, source_lookup, prepare_destination)
         if key in sources:
             raise DispatchError('duplicate source repository ID')
         sources.add(key)
-        target = {**mirror, 'name': mirror.get('name', source['url'].rsplit('/', 1)[-1])}
-        existing = prepare_destination(copy.deepcopy(source), copy.deepcopy(target), create=False)
-        if existing is not None:
-            _id(existing)
-            if 'id' not in source or 'id' not in mirror:
-                raise DispatchError('unpinned existing destination requires manual reconciliation')
-            if existing in destinations:
-                raise DispatchError('duplicate destination repository ID')
-            destinations.add(existing)
-        if mirror.get('id') != existing:
-            raise DispatchError('destination repository ID mismatch or missing')
-        prepared.append((source, mirror, target, kind, sid, existing))
+        for mirror in mirror_copies(repo['mirrors'][profile]):
+            target = {**mirror, 'name': mirror.get('name', source['url'].rsplit('/', 1)[-1])}
+            existing = prepare_destination(copy.deepcopy(source), copy.deepcopy(target), create=False)
+            if existing is not None:
+                _id(existing)
+                if 'id' not in source or 'id' not in mirror:
+                    raise DispatchError('unpinned existing destination requires manual reconciliation')
+                if existing in destinations:
+                    raise DispatchError('duplicate destination repository ID')
+                destinations.add(existing)
+            if mirror.get('id') != existing:
+                raise DispatchError('destination repository ID mismatch or missing')
+            prepared.append((source, mirror, target, kind, sid, existing))
 
     # Nothing is initialized until the last selected route passes preflight.
     # A missing target must be initialized rather than adopted on a race; the
@@ -253,17 +255,22 @@ def plan_dispatch(document, inputs, *, owner, port, source_lookup=None, prepare_
         if profile not in repo['mirrors']:
             route = _route(repo['source']['url'], repo['source'].get('type'))
             other_repos[_url_key(route)] = repo
-    for repo, entry in zip(repos_for_profile, entries):
+    entries_by_url = {}
+    for entry in entries:
+        entries_by_url.setdefault(entry['url'], []).append(entry)
+    for repo in repos_for_profile:
         source = repo['source']
+        repo_entries = entries_by_url[source['url']]
         route = _route(source['url'], source.get('type'))
         if route[0] == 'gitlab':
             gitlab_origins.add(route[1])
         key = _url_key(route)
         if key in configured:
             raise DispatchError('ambiguous configured source')
-        configured[key] = repo, entry, route
-        if 'legacy_url' in entry:
-            historical.add(_url_key(_route(entry['legacy_url'], source.get('type'))))
+        configured[key] = repo, repo_entries, route
+        for entry in repo_entries:
+            if 'legacy_url' in entry:
+                historical.add(_url_key(_route(entry['legacy_url'], source.get('type'))))
 
     selected, seen, removed = [], set(), set()
     for url in parts:
@@ -281,8 +288,8 @@ def plan_dispatch(document, inputs, *, owner, port, source_lookup=None, prepare_
         seen.add(duplicate_key)
         saved = configured.get(key)
         if ((origin, upstream.lower()) in groups or _GENERATED.fullmatch(destination)
-                or (saved and any(_GENERATED.fullmatch(saved[1][k]) for k in
-                                  ('destination_name', 'legacy_destination_name') if k in saved[1]))
+                or (saved and any(_GENERATED.fullmatch(entry[k]) for entry in saved[1] for k in
+                                  ('destination_name', 'legacy_destination_name') if k in entry))
                 or (saved is None and _GENERATED.fullmatch(name))):
             raise DispatchError('manual dispatch cannot select a group-managed repository')
         if saved is None and key in historical:
@@ -303,27 +310,34 @@ def plan_dispatch(document, inputs, *, owner, port, source_lookup=None, prepare_
                     source['type'] = kind
                 repo = {'source': source, 'mirrors': {profile: {}}}
                 repos.append(repo)
-            effective_name = name
+            effective_names = [name]
         else:
-            repo, entry, route = saved
-            kind, effective_name = route[0], entry['destination_name']
+            repo, repo_entries, route = saved
+            kind = route[0]
+            effective_names = [entry['destination_name'] for entry in repo_entries]
             _route(url, kind)
         if remove:
             removed.add(id(repo))
             continue
-        mirror = repo['mirrors'][profile]
-        if destination and destination != effective_name:
-            if 'id' in mirror or 'legacy' in mirror:
+        copies = mirror_copies(repo['mirrors'][profile])
+        if destination:
+            if len(copies) > 1:
                 raise DispatchError('cannot rename pinned destination without explicit reconciliation')
-            mirror['name'] = destination
-        if visibility is not None and ('id' not in mirror or visibility != mirror.get('visibility', 'private')):
-            if 'id' in mirror:
-                raise DispatchError('cannot change pinned destination visibility')
-            mirror['visibility'] = visibility
-        if releases is True:
-            mirror['ignore_releases'] = True
-        elif releases is False:
-            mirror.pop('ignore_releases', None)
+            mirror = copies[0]
+            if destination != effective_names[0]:
+                if 'id' in mirror or 'legacy' in mirror:
+                    raise DispatchError('cannot rename pinned destination without explicit reconciliation')
+                mirror['name'] = destination
+        for mirror in copies:
+            if visibility is not None and ('id' not in mirror or visibility != mirror.get('visibility', 'private')):
+                if 'id' in mirror:
+                    raise DispatchError('cannot change pinned destination visibility')
+                mirror['visibility'] = visibility
+            if releases is True:
+                mirror['ignore_releases'] = True
+            elif releases is False:
+                mirror.pop('ignore_releases', None)
+        repo['mirrors'][profile] = publish_mirror_route(copies)
         selected.append((repo, kind))
 
     if remove:

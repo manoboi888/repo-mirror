@@ -290,17 +290,19 @@ def main(argv=None):
                 selected_rule_urls.add(item.url.lower())
                 continue
             selected_repo_identities.add((item.base_url.lower().rstrip('/'), item.owner.lower(), item.name.lower()))
-            matched_entry = next(
-                (e for e in entries if _matches_owner(e, item.source_type, item.base_url, item.owner) and e['name'].lower() == item.name.lower()),
-                None,
-            )
-            if matched_entry is not None:
+            matched_entries = [
+                e for e in entries if _matches_owner(e, item.source_type, item.base_url, item.owner) and e['name'].lower() == item.name.lower()
+            ]
+            if matched_entries:
+                if custom and len(matched_entries) > 1:
+                    raise ValueError('cannot rename multi-copy destination')
                 if custom or visibility != "unchanged":
-                    mirror = matched_entry.setdefault('mirror', {})
-                    if custom:
-                        mirror['name'] = custom
-                    if visibility != "unchanged":
-                        mirror['visibility'] = visibility
+                    for matched_entry in matched_entries:
+                        mirror = matched_entry.setdefault('mirror', {})
+                        if custom:
+                            mirror['name'] = custom
+                        if visibility != "unchanged":
+                            mirror['visibility'] = visibility
             elif item.source_type == 'gitlab':
                 raise ValueError('durable GitLab onboarding unavailable for one-time sources')
 

@@ -466,16 +466,25 @@ def main(argv=None):
                         manifest_bytes = replacement
                     if selected is not None:
                         from repo_mirror.authentications import select_destination
+                        from repo_mirror.config_named import mirror_copies
                         authoritative = json.loads(manifest_bytes, object_pairs_hook=unique_pairs)
                         transient = runtime != authoritative
                         profile = select_destination(runtime, selected_destination)
-                        saved_routes = {(r['source']['url'], r['mirrors'][profile].get('name', r['source']['url'].rsplit('/', 1)[-1]))
-                                        for r in authoritative['repositories'] if profile in r['mirrors']}
-                        isolated = {r['source']['url'] for r in runtime['repositories']
-                                    if profile in r['mirrors'] and (r['source']['url'], r['mirrors'][profile].get('name', r['source']['url'].rsplit('/', 1)[-1])) not in saved_routes}
+                        saved_routes = {
+                            (r['source']['url'], copy.get('name', r['source']['url'].rsplit('/', 1)[-1]))
+                            for r in authoritative['repositories'] if profile in r['mirrors']
+                            for copy in mirror_copies(r['mirrors'][profile])
+                        }
+                        isolated = {
+                            r['source']['url'] for r in runtime['repositories']
+                            if profile in r['mirrors'] and any(
+                                (r['source']['url'], copy.get('name', r['source']['url'].rsplit('/', 1)[-1])) not in saved_routes
+                                for copy in mirror_copies(r['mirrors'][profile])
+                            )
+                        }
                         worker_manifest = {k: v for k, v in runtime.items() if k != 'groups'}
                         entries = [e for e in parse_manifest(worker_manifest, selected_destination=selected_destination) if e['url'] in selected]
-                        if len(entries) != len(selected):
+                        if {e['url'] for e in entries} != set(selected):
                             raise ValueError('manual selection changed')
                         snapshot.write_text(json.dumps(worker_manifest), encoding='utf-8')
                 migration = None
@@ -595,7 +604,10 @@ def main(argv=None):
                                                     and profile in auth_entry['mirrors']
                                                     and profile in repo_entry['mirrors']
                                                 ):
-                                                    repo_entry['mirrors'][profile]['id'] = auth_entry['mirrors'][profile]['id']
+                                                    from repo_mirror.config_named import mirror_copies
+                                                    for r_copy, a_copy in zip(mirror_copies(repo_entry['mirrors'][profile]), mirror_copies(auth_entry['mirrors'][profile])):
+                                                        if 'id' in a_copy:
+                                                            r_copy['id'] = a_copy['id']
                                                     break
                                 next_entries = _filter_retained_group_entries(
                                     [e for e in parse_manifest(next_worker_manifest, selected_destination=selected_destination) if e['url'] in selected],
@@ -721,9 +733,11 @@ def main(argv=None):
                                     source.get('id'),
                                 ) in conflicted:
                                     return False
-                            name = repo['mirrors'][profile].get('name', '')
-                            if source.get('type') == 'gitlab' and re.fullmatch(r'gitlab-[0-9a-f]{24}', name):
-                                return bool(repo.get('discovered_by')) or (source.get('url'), source.get('id'), name) in active_bindings
+                            from repo_mirror.config_named import mirror_copies
+                            for copy_cfg in mirror_copies(repo['mirrors'][profile]):
+                                name = copy_cfg.get('name', '')
+                                if source.get('type') == 'gitlab' and re.fullmatch(r'gitlab-[0-9a-f]{24}', name):
+                                    return bool(repo.get('discovered_by')) or (source.get('url'), source.get('id'), name) in active_bindings
                             return True
                         worker_manifest['repositories'] = [r for r in worker_manifest['repositories'] if scheduled_auto(r)]
                         entries = parse_manifest(worker_manifest, selected_destination=selected_destination) if worker_manifest['repositories'] else []
@@ -845,6 +859,8 @@ def main(argv=None):
                                 command.append('--isolated-dispatch-journal')
                             if selected_dest_name is not None:
                                 command += ['--destination', selected_dest_name]
+                            if sum(1 for e in entries if e['url'] == source) > 1:
+                                command += ['--destination-name', entry_meta['destination_name']]
                             command += ['--source', source]
                             diagnostics = tempfile.TemporaryFile()
                             host = source_host(source)
