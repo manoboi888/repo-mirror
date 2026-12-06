@@ -409,7 +409,7 @@ def valid_manifest(sources, *, selected_destination=None):
         from_groups = 'groups' in sources
         group_ids = set()
         group_owners = set()
-        if from_groups and set(sources) - {'host_concurrency_limits', 'auto_discoveries', 'wipe_detection', 'authentications', 'default_destination'} == {'destinations', 'repositories', 'groups'}:
+        if from_groups and set(sources) - {'host_concurrency_limits', 'auto_discoveries', 'wipe_detection', 'authentications', 'default_destination', 'graphql'} == {'destinations', 'repositories', 'groups'}:
             groups = sources['groups']
             if not isinstance(groups, list) or not groups:
                 return False
@@ -447,7 +447,9 @@ def valid_manifest(sources, *, selected_destination=None):
             if 'auto_discoveries' not in sources and sources['repositories'] == []:
                 profile = next(iter(sources['destinations']), None) if isinstance(sources['destinations'], dict) else None
                 sources['repositories'] = [{'source': {'url': 'https://github.com/check/check'}, 'mirrors': {profile: {}}}]
-        if set(sources) - {'host_concurrency_limits', 'auto_discoveries', 'wipe_detection', 'authentications', 'default_destination'} != {'destinations', 'repositories'}:
+        if set(sources) - {'host_concurrency_limits', 'auto_discoveries', 'wipe_detection', 'authentications', 'default_destination', 'graphql'} != {'destinations', 'repositories'}:
+            return False
+        if 'graphql' in sources and type(sources['graphql']) is not bool:
             return False
         has_authentications = 'authentications' in sources
         authentications = sources.get('authentications')
