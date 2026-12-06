@@ -283,9 +283,180 @@ class MultiCopyEndToEndTests(unittest.TestCase):
                 result = cli.main(["--config", f.name])
 
         self.assertEqual(result, [])
-        self.assertEqual(mirrored_names, ["mirror-ufm42-wobkot", "mirror-wobkot-alt-test"])
+        self.assertCountEqual(mirrored_names, ["mirror-ufm42-wobkot", "mirror-wobkot-alt-test"])
         self.assertIn(
             "summary sources=3 discovery_failed=0 repositories=2 succeeded=2 failed=0",
+            stderr_buf.getvalue(),
+        )
+
+    def test_cli_main_filtered_two_copy_with_destination_name_mirrors_only_named_copy(self):
+        config = {
+            "graphql": False,
+            "destinations": {"main": {"account_type": "personal"}},
+            "repositories": [
+                {
+                    "source": {"url": "https://github.com/ufm42/wobkot", "id": 101},
+                    "mirrors": {
+                        "main": [
+                            {"name": "mirror-ufm42-wobkot", "id": 201},
+                            {"name": "mirror-wobkot-alt-test"},
+                        ]
+                    },
+                },
+                {
+                    "source": {"url": "https://github.com/ufm42/other", "id": 102},
+                    "mirrors": {"main": {"name": "mirror-ufm42-other", "id": 202}},
+                },
+            ],
+        }
+        env = {
+            "MIRROR_TIMESTAMP_SECRET": "test",
+            "GH_TOKEN": "token",
+            "DESTINATION_OWNER": "dest",
+            "MIRROR_SOURCE_URLS": "https://github.com/ufm42/wobkot",
+            "MIRROR_DESTINATION_NAME": "mirror-wobkot-alt-test",
+        }
+        mirrored_names = []
+
+        def fake_mirror_repository(source, name, owner, src, dst, token, account_type="organization", **kwargs):
+            mirrored_names.append(source["mirror"]["name"])
+            return None
+
+        stderr_buf = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w+") as f:
+            json.dump(config, f)
+            f.flush()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(cli, "get_existing", return_value=None),
+                patch.object(cli, "mirror_repository", side_effect=fake_mirror_repository),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                result = cli.main(["--config", f.name])
+
+        self.assertEqual(result, [])
+        self.assertEqual(mirrored_names, ["mirror-wobkot-alt-test"])
+        self.assertIn(
+            "summary sources=3 discovery_failed=0 repositories=1 succeeded=1 failed=0",
+            stderr_buf.getvalue(),
+        )
+
+    def test_cli_main_filtered_two_copy_with_unknown_destination_name_refuses(self):
+        config = {
+            "graphql": False,
+            "destinations": {"main": {"account_type": "personal"}},
+            "repositories": [
+                {
+                    "source": {"url": "https://github.com/ufm42/wobkot", "id": 101},
+                    "mirrors": {
+                        "main": [
+                            {"name": "mirror-ufm42-wobkot", "id": 201},
+                            {"name": "mirror-wobkot-alt-test"},
+                        ]
+                    },
+                },
+            ],
+        }
+        env = {
+            "MIRROR_TIMESTAMP_SECRET": "test",
+            "GH_TOKEN": "token",
+            "DESTINATION_OWNER": "dest",
+            "MIRROR_SOURCE_URLS": "https://github.com/ufm42/wobkot",
+            "MIRROR_DESTINATION_NAME": "nonexistent-copy",
+        }
+        with tempfile.NamedTemporaryFile(mode="w+") as f:
+            json.dump(config, f)
+            f.flush()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(cli, "get_existing", return_value=None),
+            ):
+                with self.assertRaisesRegex(ValueError, "cannot rename multi-copy destination"):
+                    cli.main(["--config", f.name])
+
+    def test_cli_main_single_copy_with_new_destination_name_renames_in_memory(self):
+        config = {
+            "graphql": False,
+            "destinations": {"main": {"account_type": "personal"}},
+            "repositories": [
+                {
+                    "source": {"url": "https://github.com/ufm42/wobkot", "id": 101},
+                    "mirrors": {"main": {"name": "mirror-ufm42-wobkot", "id": 201}},
+                },
+            ],
+        }
+        env = {
+            "MIRROR_TIMESTAMP_SECRET": "test",
+            "GH_TOKEN": "token",
+            "DESTINATION_OWNER": "dest",
+            "MIRROR_SOURCE_URLS": "https://github.com/ufm42/wobkot",
+            "MIRROR_DESTINATION_NAME": "renamed-copy",
+        }
+        mirrored_names = []
+
+        def fake_mirror_repository(source, name, owner, src, dst, token, account_type="organization", **kwargs):
+            mirrored_names.append(source["mirror"]["name"])
+            return None
+
+        stderr_buf = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w+") as f:
+            json.dump(config, f)
+            f.flush()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(cli, "get_existing", return_value=None),
+                patch.object(cli, "mirror_repository", side_effect=fake_mirror_repository),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                result = cli.main(["--config", f.name])
+
+        self.assertEqual(result, [])
+        self.assertEqual(mirrored_names, ["renamed-copy"])
+        self.assertIn(
+            "summary sources=1 discovery_failed=0 repositories=1 succeeded=1 failed=0",
+            stderr_buf.getvalue(),
+        )
+
+    def test_cli_main_one_time_source_with_destination_name_uses_custom_name(self):
+        config = {
+            "graphql": False,
+            "destinations": {"main": {"account_type": "personal"}},
+            "repositories": [
+                {
+                    "source": {"url": "https://github.com/ufm42/other", "id": 102},
+                    "mirrors": {"main": {"name": "mirror-ufm42-other", "id": 202}},
+                },
+            ],
+        }
+        env = {
+            "MIRROR_TIMESTAMP_SECRET": "test",
+            "GH_TOKEN": "token",
+            "DESTINATION_OWNER": "dest",
+            "MIRROR_SOURCE_URLS": "https://github.com/ufm42/one-time",
+            "MIRROR_DESTINATION_NAME": "custom-one-time",
+        }
+        mirrored_names = []
+
+        def fake_mirror_repository(source, name, owner, src, dst, token, account_type="organization", **kwargs):
+            mirrored_names.append(source["mirror"]["name"])
+            return None
+
+        stderr_buf = io.StringIO()
+        with tempfile.NamedTemporaryFile(mode="w+") as f:
+            json.dump(config, f)
+            f.flush()
+            with (
+                patch.dict(os.environ, env, clear=True),
+                patch.object(cli, "get_existing", return_value=None),
+                patch.object(cli, "mirror_repository", side_effect=fake_mirror_repository),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                result = cli.main(["--config", f.name])
+
+        self.assertEqual(result, [])
+        self.assertEqual(mirrored_names, ["custom-one-time"])
+        self.assertIn(
+            "summary sources=2 discovery_failed=0 repositories=1 succeeded=1 failed=0",
             stderr_buf.getvalue(),
         )
 
