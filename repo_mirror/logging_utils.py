@@ -309,6 +309,7 @@ SAFE_ERROR_MESSAGES = frozenset(
         "invalid destination auth alias",
         "invalid destination URL",
         "destination profile runtime mismatch",
+        "destination owner is not allowed",
         "duplicate destination namespace",
         "invalid destination owner allowlist",
         "unknown destination",

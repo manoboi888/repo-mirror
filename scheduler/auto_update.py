@@ -1020,10 +1020,12 @@ def main(argv=None):
                             return 2
                         if (
                             settings['url'] != f"http://127.0.0.1:{seen.get('--port', '3000')}"
-                            or settings['owner'].lower() != seen.get('--owner', '').lower()
                             or '--organization' in seen
                         ):
                             print(f'Updater failed: destination {safe_name}: destination profile runtime mismatch', file=sys.stderr)
+                            return 2
+                        if settings['owner'].lower() != seen.get('--owner', '').lower():
+                            print(f'Updater failed: destination {safe_name}: destination owner is not allowed', file=sys.stderr)
                             return 2
                 if not (snapshot / 'repo_mirror' / 'forgejo_schedule.py').is_file():
                     raise ValueError('scheduler missing')

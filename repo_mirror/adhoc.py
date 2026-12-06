@@ -543,8 +543,10 @@ def add_to_config_pinned(config, source_urls, github_source, forgejo_source, dst
     requested = [(item.source_type, item.base_url.lower(), item.owner.lower(), item.name.lower()) for item in repo_items]
     normalized = normalize_config(candidate, selected_destination=destination_profile)
     profile = normalized.get('destination_profile')
-    if profile and (profile['url'] != 'https://github.com' or profile['owner'].lower() != owner.lower()):
+    if profile and profile['url'] != 'https://github.com':
         raise ValueError('destination profile runtime mismatch')
+    if profile and profile['owner'].lower() != owner.lower():
+        raise ValueError('destination owner is not allowed')
     if account_type not in ('personal', 'organization') or not isinstance(owner, str) or not NAME.fullmatch(owner):
         raise ValueError('invalid destination account')
     if not requested:
