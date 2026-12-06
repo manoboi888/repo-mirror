@@ -223,8 +223,8 @@ class _ForgejoPolicy:
             marker_source = (f"{recovery['source_origin'].rstrip('/')}/"
                              f"{recovery['source_owner']}/{recovery['source_name']}")
         marker = _source_marker(marker_source)
-        # Forgejo keeps a third, post-initialization marker form that the shared
-        # GitHub check does not know about.
+        # Forgejo also accepts the legacy post-initialization marker form for
+        # repositories created before bare-marker completion.
         allowed = (marker, marker + ' [repo-mirror:initializing:v1]',
                    marker + ' [repo-mirror:initialized:v1]')
         if repo.get('description') not in allowed:

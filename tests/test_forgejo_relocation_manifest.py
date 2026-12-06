@@ -30,7 +30,7 @@ class ForgejoRelocationManifestTests(unittest.TestCase):
                                  'destination_name': 'new-repo', 'legacy_url': old,
                                  'legacy_destination_name': 'old-repo', 'signature': 'a' * 64})])[0]
         repo = {'id': 22, 'full_name': 'dest/new-repo', 'private': True, 'has_actions': False,
-                'description': 'repo-mirror-source: git.example/old/repo [repo-mirror:initialized:v1]'}
+                'description': 'repo-mirror-source: git.example/old/repo'}
         api = Mock()
         api.request.side_effect = lambda method, path, payload=None: dict(repo) if method == 'GET' else self.fail('unexpected write')
         dest = ForgejoDestination(api, 'dest')
@@ -55,7 +55,7 @@ class ForgejoRelocationManifestTests(unittest.TestCase):
         self.assertEqual(sync.call_args.kwargs['recovery_identity'], old)
         self.assertTrue(all(c.args[2] == git_identity and c.kwargs['recovery_identity'] == old
                             for c in snapshot.call_args_list))
-        self.assertEqual(repo['description'], 'repo-mirror-source: git.example/old/repo [repo-mirror:initialized:v1]')
+        self.assertEqual(repo['description'], 'repo-mirror-source: git.example/old/repo')
 
     def test_worker_uses_pinned_destination_and_original_recovery_binding(self):
         from unittest.mock import Mock, patch

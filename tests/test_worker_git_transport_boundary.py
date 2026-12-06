@@ -20,7 +20,7 @@ class WorkerGitTransportBoundaryTests(unittest.TestCase):
         github_token, local_token = 'github-secret', 'local-secret'
         original_marker = configured.removeprefix('https://')
         repository = {'id': 22, 'full_name': 'dest/copy', 'private': True,
-                      'description': 'repo-mirror-source: ' + original_marker + ' [repo-mirror:initialized:v1]',
+                      'description': 'repo-mirror-source: ' + original_marker,
                       'has_actions': False, 'default_branch': 'main'}
         calls = []
 

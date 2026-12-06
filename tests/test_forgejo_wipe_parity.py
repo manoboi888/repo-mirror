@@ -53,7 +53,7 @@ class Scenario:
         self.archives, self.calls, self.destination_writes = {}, [], []
         self.metadata = {'project': {'id': 1, 'full_name': 'mirror/project',
             'private': True, 'has_actions': False,
-            'description': 'repo-mirror-source: github.com/source/project [repo-mirror:initialized:v1]'}}
+            'description': 'repo-mirror-source: github.com/source/project'}}
 
     base_url = 'http://127.0.0.1:3000'
 
@@ -153,7 +153,7 @@ class ForgejoWipeParityTests(unittest.TestCase):
             self.assertEqual(scenario.metadata['project']['id'], 1)
             self.assertEqual(scenario.metadata[name]['id'], 2)
             self.assertEqual(scenario.metadata['project']['description'],
-                             'repo-mirror-source: github.com/source/project [repo-mirror:initialized:v1]')
+                             'repo-mirror-source: github.com/source/project')
             self.assertEqual(scenario.metadata[name]['description'], posts[0]['description'])
             self.assertEqual(git('ls-remote', '--refs', archive), scenario.before)
             self.assertEqual(git('--git-dir', archive, 'symbolic-ref', 'HEAD'), scenario.before_head)
