@@ -115,11 +115,14 @@ class NamedGitHubConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'
             path.write_text(json.dumps(self.config))
-            original = path.read_bytes()
-            with self.assertRaisesRegex(ValueError, 'pinned destination'):
-                adhoc.main(['--config', str(path), '--urls', 'https://github.com/owner/repo',
-                            '--destination', 'new-target', '--visibility', 'private'])
-            self.assertEqual(path.read_bytes(), original)
+            adhoc.main(['--config', str(path), '--urls', 'https://github.com/owner/repo',
+                        '--destination', 'new-target', '--visibility', 'private'])
+            updated = json.loads(path.read_text())
+            self.assertEqual(
+                updated['repositories'][1]['mirrors']['main'],
+                [{'name': 'copy', 'id': 34, 'visibility': 'public'},
+                 {'name': 'new-target', 'visibility': 'private'}],
+            )
             adhoc.main(['--config', str(path), '--urls', 'https://github.com/owner/repo', '--remove'])
             self.assertEqual(json.loads(path.read_text())['repositories'], [first])
 
