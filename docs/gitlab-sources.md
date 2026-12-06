@@ -53,11 +53,11 @@ Self-hosted Forgejo destination (named manifest uses `mirrors.<profile>.legacy` 
 
 ```json
 {
-  "url": "https://forge.example/new-owner/new-repo",
+  "url": "https://forgejo.example/new-owner/new-repo",
   "source_id": 123,
   "destination_id": 456,
   "destination_name": "mirror-new",
-  "legacy_url": "https://forge.example/old-owner/old-repo",
+  "legacy_url": "https://forgejo.example/old-owner/old-repo",
   "legacy_destination_name": "mirror-old",
   "signature": "<64-lowercase-hex-characters>"
 }
