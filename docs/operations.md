@@ -47,8 +47,9 @@ Starter assets already present on the destination stop recovery and must be remo
 
 ## Failed uploads and retry journals
 
-- **GitHub runner:** Failed uploads are saved as hashed entries in `failures.json` in the private control repository. The workflow fences the branch with `.failure-journal-in-progress` before mirroring, updates `failures.json` on completion, and uploads a recovery artifact if saving fails.
-- **Forgejo scheduler:** Per-destination retry journals are stored in `--journal-dir` (scoped by port, owner, and recovery identity) and aggregated into `failures.json` when using `--forgejo-config-repo`.
+- **GitHub runner:** Failed uploads are saved as hashed entries in `failures.json` on `main` in the private control repository (`MIRROR_CONFIG_REPOSITORY`). Workflow `concurrency` (`repository-mirror`, `cancel-in-progress: false`) serializes runs instead of a fence commit; after the batch, `Save failure journal` compares the local `failures.json` blob against the remote tip and pushes an `Update asset failure journal` commit only when it changes (uploading a recovery artifact if saving fails). If the mirror step is cancelled or its outcome is unknown, `Save failure journal` writes nothing and exits `0` with a warning, and the next run re-derives failures from destination state.
+- **Clearing a legacy fence:** If `.failure-journal-in-progress` remains on `main` from an older release, the workflow fails closed with `Unresolved failure journal run; reconcile before mirroring`; reconcile destination state and any recovery artifact, then delete `.failure-journal-in-progress` from `main` in the control repository before re-running.
+- **Forgejo scheduler:** Per-destination retry journals are stored in the local `--journal-dir` directory (scoped by port, owner, and recovery identity) and aggregated into `failures.json` when using `--forgejo-config-repo`.
 - **Behavior:** Entries store hashes rather than raw names or secrets, though hashes of guessable inputs are not secret. Successful retries remove their entries. Concurrent edits to the control branch or branch protection blocking your GitHub App can stop journal writes.
 
 ## Checking files
