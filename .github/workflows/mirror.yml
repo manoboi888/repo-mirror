@@ -202,11 +202,10 @@ jobs:
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
           export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf '%s' "x-access-token:$MANAGEMENT_TOKEN" | base64 -w0)"
           git fetch --no-tags origin "$MANAGEMENT_BRANCH"
-          # Publish a durable fence BEFORE any mirror side effects. A canceled
-          # runner, failed upload, or failed save leaves it for operator recovery.
+          # Concurrency (repository-mirror, cancel-in-progress: false) serializes runs.
           current=$(git rev-parse "origin/$MANAGEMENT_BRANCH")
           # Admission checks the tested blob at the fetched branch tip. Writers
-          # that do not honor this fence can still change config after admission.
+          # can still change config after admission.
           tested_config=$(git rev-parse 'HEAD:config.json')
           current_config=$(git rev-parse "$current:config.json")
           if [ "$tested_config" != "$current_config" ]; then
@@ -215,21 +214,11 @@ jobs:
           if git cat-file -e "$current:.failure-journal-in-progress" 2>/dev/null; then
             echo 'Unresolved failure journal run; reconcile before mirroring' >&2; exit 1
           fi
-          marker=$(printf '%s/%s\n' "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-1}" | git hash-object -w --stdin)
-          printf '%s\n' "$marker" > "$RUNNER_TEMP/failure-journal-marker"
-          export GIT_INDEX_FILE="$RUNNER_TEMP/failure-journal-acquire-index"
-          rm -f "$GIT_INDEX_FILE"
-          git read-tree "$current"
-          git update-index --add --cacheinfo "100644,$marker,.failure-journal-in-progress"
-          tree=$(git write-tree)
-          commit=$(printf '%s\n' 'Fence mirror failure journal' | git -c user.name=repo-mirror -c user.email=repo-mirror@users.noreply.github.com commit-tree "$tree" -p "$current")
-          git -c core.hooksPath=/dev/null push --force-with-lease="refs/heads/$MANAGEMENT_BRANCH:$current" origin "$commit:refs/heads/$MANAGEMENT_BRANCH"
-          unset GIT_INDEX_FILE
-          # Use the exact journal at the fenced revision as our base.
+          # Use the exact journal at the fetched revision as our base.
           test ! -L failures.json
-          if git cat-file -e "origin/$MANAGEMENT_BRANCH:failures.json" 2>/dev/null; then
-            git show "origin/$MANAGEMENT_BRANCH:failures.json" > failures.json
-            git rev-parse "origin/$MANAGEMENT_BRANCH:failures.json" > "$RUNNER_TEMP/failure-journal-base"
+          if git cat-file -e "$current:failures.json" 2>/dev/null; then
+            git show "$current:failures.json" > failures.json
+            git rev-parse "$current:failures.json" > "$RUNNER_TEMP/failure-journal-base"
           else
             rm -f failures.json
             printf '%s\n' missing > "$RUNNER_TEMP/failure-journal-base"
@@ -292,19 +281,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Cancellation or an unknown outcome can interrupt journal writes.
-          # A cancelled or unknown step outcome can interrupt journal writes.
+          # A cancelled or unknown step outcome can interrupt journal writes;
+          # write nothing and let the next run re-derive failures from destination state.
           if [ "${MIRROR_OUTCOME:-}" != success ] && [ "${MIRROR_OUTCOME:-}" != failure ]; then
-            echo 'Mirror canceled or outcome unknown; retaining fence' >&2; exit 1
+            echo 'Warning: Mirror canceled or outcome unknown; skipping failure journal update' >&2
+            exit 0
           fi
           if [ "${PREPARE_OUTCOME:-}" != success ]; then exit 0; fi
+          repo_root=${GITHUB_WORKSPACE:-$PWD}
           cd "$MIRROR_CONFIG_DIR"
           git check-ref-format "refs/heads/$MANAGEMENT_BRANCH"
           base=$(<"$RUNNER_TEMP/failure-journal-base")
+          local_blob=''
           if [ "${JOURNAL_PRESENT:-false}" = true ]; then
             local_blob=$(git hash-object -w -- "$RUNNER_TEMP/failure-journal-recovery/failures.json")
           elif [ "$base" != missing ]; then
-            echo 'Existing failure journal disappeared; retaining fence' >&2; exit 1
+            echo 'Existing failure journal disappeared; refusing update' >&2; exit 1
           fi
           export GIT_CONFIG_COUNT=1
           export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
@@ -319,9 +311,15 @@ jobs:
           if [ "$remote_blob" != "$base" ]; then
             echo 'Failure journal changed concurrently; refusing overwrite' >&2; exit 1
           fi
-          marker=$(<"$RUNNER_TEMP/failure-journal-marker")
-          if [ "$(git rev-parse "$current:.failure-journal-in-progress" 2>/dev/null || :)" != "$marker" ]; then
-            echo 'Failure journal fence changed; refusing overwrite' >&2; exit 1
+          sync_args=()
+          if [ "${JOURNAL_PRESENT:-false}" = true ]; then
+            sync_args+=(--local-present --local-blob "$local_blob")
+          fi
+          sync_args+=(--remote-blob "$remote_blob")
+          decision=$(PYTHONPATH="${repo_root}${PYTHONPATH:+:$PYTHONPATH}" python -m repo_mirror.journal_sync "${sync_args[@]}")
+          if [ "$decision" = skip ]; then
+            echo 'Failure journal unchanged; skipping commit'
+            exit 0
           fi
           # Build on the freshly fetched tree without touching the tested checkout.
           export GIT_INDEX_FILE="$RUNNER_TEMP/failure-journal-index"
@@ -330,12 +328,11 @@ jobs:
           if [ "${JOURNAL_PRESENT:-false}" = true ]; then
             git update-index --add --cacheinfo "100644,$local_blob,failures.json"
           fi
-          git update-index --force-remove .failure-journal-in-progress
           tree=$(git write-tree)
           commit=$(printf '%s\n' 'Update asset failure journal' | git -c user.name=repo-mirror -c user.email=repo-mirror@users.noreply.github.com commit-tree "$tree" -p "$current")
           git -c core.hooksPath=/dev/null push --force-with-lease="refs/heads/$MANAGEMENT_BRANCH:$current" origin "$commit:refs/heads/$MANAGEMENT_BRANCH"
-      # A lost runner may never upload an artifact. Reconcile destination state
-      # and the durable journal manually before removing an unresolved fence.
+      # Upload the local journal if saving failed so an operator can reconcile
+      # without losing the batch's failure data.
       - name: Upload failure journal recovery
         if: ${{ always() && steps.save-journal.outcome == 'failure' && steps.prepare-journal.outputs.present == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
