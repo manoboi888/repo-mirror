@@ -487,7 +487,7 @@ class AuthAndDestinationsValidationTests(unittest.TestCase):
     def test_forgejo_dispatch_with_destination_input(self):
         doc = _forgejo_doc(
             destinations={
-                "dest-a": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "local", "auth": "forgejo-local"},
+                "dest-a": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "other", "auth": "forgejo-local"},
                 "dest-b": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "local", "auth": "forgejo-local"},
             },
             default_destination="dest-a",
@@ -1224,7 +1224,7 @@ class PassABlockerTests(unittest.TestCase):
         doc = _forgejo_doc(
             destinations={
                 "dest-a": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "local-owner", "auth": "forgejo-local"},
-                "dest-b": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "local-owner", "auth": "forgejo-local"},
+                "dest-b": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "other-owner", "auth": "forgejo-local"},
             },
             default_destination="dest-a",
             repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"dest-a": {}, "dest-b": {}}}],
@@ -2328,3 +2328,128 @@ class MirrorCopiesTests(unittest.TestCase):
             publish["repositories"][0]["mirrors"]["fj-primary"],
             [{"name": "copy-1", "id": 1001}, {"name": "copy-2", "id": 1002}],
         )
+
+
+class DestinationNamespaceAndAllowlistTests(unittest.TestCase):
+    def test_duplicate_destination_namespace_rejected_across_all_validators(self):
+        self.assertIn("duplicate destination namespace", SAFE_ERROR_MESSAGES)
+        gh_dup = _github_doc(
+            destinations={
+                "d1": {"type": "github", "url": "https://github.com", "owner": "Mirror-Owner", "auth": "mirrorbot"},
+                "d2": {"type": "github", "url": "https://github.com", "owner": "mirror-owner", "auth": "mirrorbot"},
+            },
+            default_destination="d1",
+            repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"d1": {}, "d2": {}}}],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate destination namespace"):
+            normalize_config(gh_dup)
+
+        gh_three = _github_doc(
+            destinations={
+                "d1": {"type": "github", "url": "https://github.com", "owner": "owner-a", "auth": "mirrorbot"},
+                "d2": {"type": "github", "url": "https://github.com", "owner": "owner-b", "auth": "mirrorbot"},
+                "d3": {"type": "github", "url": "https://github.com", "owner": "OWNER-A", "auth": "mirrorbot"},
+            },
+            default_destination="d1",
+            repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"d1": {}}}],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate destination namespace"):
+            normalize_config(gh_three)
+
+        gh_distinct = _github_doc(
+            destinations={
+                "d1": {"type": "github", "url": "https://github.com", "owner": "owner-a", "auth": "mirrorbot"},
+                "d2": {"type": "github", "url": "https://github.com", "owner": "owner-b", "auth": "mirrorbot"},
+            },
+            default_destination="d1",
+            repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"d1": {}, "d2": {}}}],
+        )
+        self.assertEqual(normalize_config(gh_distinct)["selected_destination"], "d1")
+
+        fj_dup = _forgejo_doc(
+            destinations={
+                "f1": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "Local-Owner", "auth": "forgejo-local"},
+                "f2": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "local-owner", "auth": "forgejo-local"},
+            },
+            default_destination="f1",
+            repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"f1": {}, "f2": {}}}],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate destination namespace"):
+            forgejo_sync.parse_manifest(fj_dup)
+        with self.assertRaisesRegex(ValueError, "duplicate destination namespace"):
+            forgejo_dispatch.plan_dispatch(fj_dup, {"source_urls": "https://github.com/alice/one"}, owner="local-owner", port=3000)
+        self.assertFalse(valid_manifest(fj_dup))
+
+        fj_three = _forgejo_doc(
+            destinations={
+                "f1": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "owner-a", "auth": "forgejo-local"},
+                "f2": {"type": "forgejo", "url": "http://127.0.0.1:3001", "owner": "owner-a", "auth": "forgejo-local"},
+                "f3": {"type": "forgejo", "url": "http://127.0.0.1:3000", "owner": "OWNER-A", "auth": "forgejo-local"},
+            },
+            default_destination="f1",
+            repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"f1": {}}}],
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate destination namespace"):
+            forgejo_sync.parse_manifest(fj_three)
+        self.assertFalse(valid_manifest(fj_three))
+
+    def test_github_destination_owners_allowlist_and_errors(self):
+        self.assertIn("invalid destination owner allowlist", SAFE_ERROR_MESSAGES)
+        doc = {
+            **_github_doc(
+                destinations={
+                    "primary": {"type": "github", "url": "https://github.com", "owner": "mirror-owner", "auth": "mirrorbot"},
+                    "secondary": {"type": "github", "url": "https://github.com", "owner": "Second-Owner", "auth": "mirrorbot"},
+                },
+                default_destination="primary",
+                repositories=[{"source": {"url": "https://github.com/alice/one"}, "mirrors": {"primary": {}, "secondary": {}}}],
+            ),
+            "graphql": False,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config.json"
+            cfg.write_text(json.dumps(doc))
+            base_env = {
+                "MIRROR_TIMESTAMP_SECRET": "x" * 32,
+                "DESTINATION_OWNER": "mirror-owner",
+                "MIRROR_APP_ID": "123",
+                "MIRROR_APP_PRIVATE_KEY": "src-key",
+                "MIRROR_DESTINATION": "secondary",
+            }
+            # Owner in allowlist (case-insensitive) is accepted and passed to mirror_repository & AppTokenProvider
+            seen_owners = []
+            with patch.dict(os.environ, {**base_env, "DESTINATION_OWNERS": "mirror-owner, second-owner"}, clear=True), \
+                 patch.object(cli, "AppTokenProvider", side_effect=lambda app_id, key, owner, acct: seen_owners.append(owner) or object()), \
+                 patch.object(cli, "SourceAPI", return_value=object()), \
+                 patch.object(cli, "API", return_value=object()), \
+                 patch.object(cli, "get_existing", return_value=None), \
+                 patch.object(cli, "mirror_repository") as mock_mirror:
+                cli.main(["--config", str(cfg)])
+            self.assertEqual(seen_owners, ["mirror-owner", "Second-Owner"])
+            self.assertEqual(mock_mirror.call_args.args[2], "Second-Owner")
+
+            # Owner absent from allowlist is refused
+            with patch.dict(os.environ, {**base_env, "DESTINATION_OWNERS": "mirror-owner, third-owner"}, clear=True):
+                with self.assertRaisesRegex(ValueError, "destination profile runtime mismatch"):
+                    cli.main(["--config", str(cfg)])
+
+            # Single-owner path unchanged (no DESTINATION_OWNERS or empty string from unset workflow var)
+            for empty_val in (None, ""):
+                env = {**base_env, "MIRROR_DESTINATION": "primary"}
+                if empty_val is not None:
+                    env["DESTINATION_OWNERS"] = empty_val
+                with patch.dict(os.environ, env, clear=True), \
+                     patch.object(cli, "AppTokenProvider", return_value=object()), \
+                     patch.object(cli, "SourceAPI", return_value=object()), \
+                     patch.object(cli, "API", return_value=object()), \
+                     patch.object(cli, "get_existing", return_value=None), \
+                     patch.object(cli, "mirror_repository") as mock_mirror:
+                    cli.main(["--config", str(cfg)])
+                self.assertEqual(mock_mirror.call_args.args[2], "mirror-owner")
+
+            # Malformed allowlist is refused
+            for bad_list in ("   ", ",", "mirror-owner,", "mirror-owner,,second-owner", "bad/owner", ".."):
+                with self.subTest(bad_list=bad_list), \
+                     patch.dict(os.environ, {**base_env, "DESTINATION_OWNERS": bad_list}, clear=True):
+                    with self.assertRaisesRegex(ValueError, "invalid destination owner allowlist"):
+                        cli.main(["--config", str(cfg)])
