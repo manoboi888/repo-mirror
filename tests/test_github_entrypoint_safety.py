@@ -20,6 +20,19 @@ def git(directory, *args):
     return subprocess.run(['git', *args], cwd=directory, check=True, text=True, capture_output=True).stdout.strip()
 
 
+def base_env(directory, **extra):
+    repo_root = str(Path(__file__).resolve().parents[1])
+    return {
+        **os.environ,
+        'PYTHONPATH': repo_root,
+        'MIRROR_CONFIG_DIR': '.',
+        'MANAGEMENT_TOKEN': 'test',
+        'MANAGEMENT_BRANCH': 'main',
+        'RUNNER_TEMP': directory,
+        **extra,
+    }
+
+
 class EntrypointSafetyTests(unittest.TestCase):
     def test_changed_config_blocks_admission_before_fence(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -44,7 +57,7 @@ class EntrypointSafetyTests(unittest.TestCase):
             tree = git(writer, 'ls-tree', '--name-only', 'origin/main')
             self.assertNotIn('.failure-journal-in-progress', tree)
 
-    def test_missing_journal_clears_fence_without_creating_file(self):
+    def test_missing_journal_skips_commit_without_creating_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, 'init', '--bare', '--initial-branch=main', 'remote.git')
@@ -54,9 +67,9 @@ class EntrypointSafetyTests(unittest.TestCase):
             git(runner, 'add', '.')
             git(runner, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'initial')
             git(runner, 'push', 'origin', 'HEAD:main')
-            env = {**os.environ, 'MIRROR_CONFIG_DIR': '.', 'MANAGEMENT_TOKEN': 'test', 'MANAGEMENT_BRANCH': 'main',
-                   'RUNNER_TEMP': directory, 'GITHUB_OUTPUT': str(root / 'output'),
-                   'PREPARE_OUTCOME': 'success', 'JOURNAL_PRESENT': '', 'MIRROR_OUTCOME': 'success'}
+            initial_sha = git(runner, 'rev-parse', 'HEAD')
+            env = base_env(directory, GITHUB_OUTPUT=str(root / 'output'),
+                           PREPARE_OUTCOME='success', JOURNAL_PRESENT='', MIRROR_OUTCOME='success')
             def run(step):
                 return subprocess.run(['bash', '-e', '-c', workflow_step(step)], cwd=runner, env=env, capture_output=True, text=True)
             self.assertEqual(run('Refresh failure journal').returncode, 0)
@@ -64,6 +77,8 @@ class EntrypointSafetyTests(unittest.TestCase):
             result = run('Save failure journal')
             self.assertEqual(result.returncode, 0, result.stderr)
             git(runner, 'fetch', 'origin', 'main')
+            self.assertEqual(git(runner, 'rev-parse', 'origin/main'), initial_sha)
+            self.assertEqual(git(runner, 'rev-list', '--count', 'origin/main'), '1')
             tree = git(runner, 'ls-tree', '--name-only', 'origin/main')
             self.assertNotIn('.failure-journal-in-progress', tree)
             self.assertNotIn('failures.json', tree)
@@ -78,9 +93,8 @@ class EntrypointSafetyTests(unittest.TestCase):
             git(runner, 'add', '.')
             git(runner, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'initial')
             git(runner, 'push', 'origin', 'HEAD:main')
-            env = {**os.environ, 'MIRROR_CONFIG_DIR': '.', 'MANAGEMENT_TOKEN': 'test', 'MANAGEMENT_BRANCH': 'main', 'RUNNER_TEMP': directory,
-                   'GITHUB_OUTPUT': str(root / 'output'), 'PREPARE_OUTCOME': 'success', 'JOURNAL_PRESENT': '',
-                   'MIRROR_OUTCOME': 'success'}
+            env = base_env(directory, GITHUB_OUTPUT=str(root / 'output'),
+                           PREPARE_OUTCOME='success', JOURNAL_PRESENT='', MIRROR_OUTCOME='success')
             def run(step):
                 return subprocess.run(['bash', '-e', '-c', workflow_step(step)], cwd=runner, env=env, capture_output=True, text=True)
             self.assertEqual(run('Refresh failure journal').returncode, 0)
@@ -91,14 +105,16 @@ class EntrypointSafetyTests(unittest.TestCase):
             git(writer, 'add', 'failures.json')
             git(writer, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'concurrent')
             git(writer, 'push', 'origin', 'HEAD:main')
-            self.assertNotEqual(run('Save failure journal').returncode, 0)
+            save = run('Save failure journal')
+            self.assertNotEqual(save.returncode, 0)
+            self.assertIn('changed concurrently', save.stderr)
             self.assertEqual(git(writer, 'show', 'origin/main:failures.json'), 'concurrent')
-            self.assertIn('.failure-journal-in-progress', git(writer, 'ls-tree', '--name-only', 'origin/main'))
+            self.assertNotIn('.failure-journal-in-progress', git(writer, 'ls-tree', '--name-only', 'origin/main'))
 
-    def test_cancelled_or_ambiguous_run_keeps_fence(self):
+    def test_cancelled_or_ambiguous_run_skips_save_with_warning(self):
         text = (Path(__file__).resolve().parents[1] / '.github/workflows/mirror.yml').read_text()
         self.assertIn('MIRROR_OUTCOME: ${{ steps.mirror-run.outcome }}', text)
-        # GitHub rejects cancelled() outside `if:` contexts, so the fence
+        # GitHub rejects cancelled() outside `if:` contexts, so the cancellation
         # decision must rely on the step outcome alone.
         self.assertNotIn('cancelled()', text)
         for outcome in ('cancelled', ''):
@@ -111,18 +127,25 @@ class EntrypointSafetyTests(unittest.TestCase):
                 git(runner, 'add', '.')
                 git(runner, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'initial')
                 git(runner, 'push', 'origin', 'HEAD:main')
-                env = {**os.environ, 'MIRROR_CONFIG_DIR': '.', 'MANAGEMENT_TOKEN': 'test', 'MANAGEMENT_BRANCH': 'main', 'RUNNER_TEMP': directory,
-                       'GITHUB_OUTPUT': str(root / 'output'), 'PREPARE_OUTCOME': 'success', 'JOURNAL_PRESENT': '',
-                       'MIRROR_OUTCOME': outcome}
+                initial_sha = git(runner, 'rev-parse', 'HEAD')
+                env = base_env(directory, GITHUB_OUTPUT=str(root / 'output'),
+                               PREPARE_OUTCOME='success', JOURNAL_PRESENT='true', MIRROR_OUTCOME=outcome)
                 def run(step):
                     return subprocess.run(['bash', '-e', '-c', workflow_step(step)], cwd=runner, env=env, capture_output=True, text=True)
                 self.assertEqual(run('Refresh failure journal').returncode, 0)
+                (runner / 'failures.json').write_text('partial')
                 self.assertEqual(run('Prepare failure journal recovery').returncode, 0)
-                run('Save failure journal')
+                save = run('Save failure journal')
+                self.assertEqual(save.returncode, 0, save.stderr)
+                self.assertIn('warning', save.stderr.lower())
                 git(runner, 'fetch', 'origin', 'main')
-                self.assertIn('.failure-journal-in-progress', git(runner, 'ls-tree', '--name-only', 'origin/main'))
+                self.assertEqual(git(runner, 'rev-parse', 'origin/main'), initial_sha)
+                self.assertEqual(git(runner, 'rev-list', '--count', 'origin/main'), '1')
+                tree = git(runner, 'ls-tree', '--name-only', 'origin/main')
+                self.assertNotIn('.failure-journal-in-progress', tree)
+                self.assertNotIn('failures.json', tree)
 
-    def test_unresolved_run_fences_next_run_even_if_artifact_upload_fails(self):
+    def test_legacy_fence_marker_still_blocks_next_run(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             git(root, 'init', '--bare', '--initial-branch=main', 'remote.git')
@@ -130,20 +153,16 @@ class EntrypointSafetyTests(unittest.TestCase):
             first = root / 'first'
             (first / 'config.json').write_text('config')
             (first / 'failures.json').write_text('base\n')
+            (first / '.failure-journal-in-progress').write_text('123/1\n')
             git(first, 'add', '.')
-            git(first, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'initial')
+            git(first, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'legacy fence')
             git(first, 'push', 'origin', 'HEAD:main')
             git(root, 'clone', 'remote.git', 'second')
-            env = {**os.environ, 'MIRROR_CONFIG_DIR': '.', 'MANAGEMENT_TOKEN': 'test', 'MANAGEMENT_BRANCH': 'main',
-                   'RUNNER_TEMP': str(root), 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1'}
-            def refresh(where):
-                return subprocess.run(['bash', '-e', '-c', workflow_step('Refresh failure journal')], cwd=where, env=env, capture_output=True, text=True)
-            self.assertEqual(refresh(first).returncode, 0)
-            # Simulate loss of the runner and failure to upload its artifact.
-            env['GITHUB_RUN_ID'] = '124'
-            blocked = refresh(root / 'second')
+            env = base_env(str(root), GITHUB_RUN_ID='124', GITHUB_RUN_ATTEMPT='1')
+            blocked = subprocess.run(['bash', '-e', '-c', workflow_step('Refresh failure journal')],
+                                     cwd=root / 'second', env=env, capture_output=True, text=True)
             self.assertNotEqual(blocked.returncode, 0, blocked.stderr)
-            self.assertIn('unresolved', blocked.stderr.lower())
+            self.assertIn('Unresolved failure journal run; reconcile before mirroring', blocked.stderr)
 
     def test_workflow_failure_journal_keeps_new_config_and_migration(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -156,10 +175,17 @@ class EntrypointSafetyTests(unittest.TestCase):
             git(runner, 'add', '.')
             git(runner, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'initial')
             git(runner, 'push', 'origin', 'HEAD:main')
-            env = {**os.environ, 'MIRROR_CONFIG_DIR': '.', 'MANAGEMENT_TOKEN': 'test', 'MANAGEMENT_BRANCH': 'main', 'RUNNER_TEMP': directory,
-                   'PREPARE_OUTCOME': 'success', 'JOURNAL_PRESENT': 'true', 'MIRROR_OUTCOME': 'failure', 'MIRROR_OUTCOME': 'success'}
+            env = base_env(directory, PREPARE_OUTCOME='success', JOURNAL_PRESENT='true', MIRROR_OUTCOME='success')
             refresh = subprocess.run(['bash', '-e', '-c', workflow_step('Refresh failure journal')], cwd=runner, env=env, capture_output=True, text=True)
             self.assertEqual(refresh.returncode, 0, refresh.stderr)
+            # Unchanged journal skips committing.
+            recovery = root / 'failure-journal-recovery'
+            recovery.mkdir()
+            (recovery / 'failures.json').write_bytes((runner / 'failures.json').read_bytes())
+            unchanged_save = subprocess.run(['bash', '-e', '-c', workflow_step('Save failure journal')], cwd=runner, env=env, capture_output=True, text=True)
+            self.assertEqual(unchanged_save.returncode, 0, unchanged_save.stderr)
+            git(runner, 'fetch', 'origin', 'main')
+            self.assertEqual(git(runner, 'rev-list', '--count', 'origin/main'), '1')
             git(root, 'clone', 'remote.git', 'api')
             api = root / 'api'
             (api / 'config.json').write_text('new pinned config')
@@ -168,12 +194,12 @@ class EntrypointSafetyTests(unittest.TestCase):
             git(api, '-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-m', 'CAS')
             git(api, 'push', 'origin', 'HEAD:main')
             (runner / 'failures.json').write_text('new failures')
-            recovery = root / 'failure-journal-recovery'
-            recovery.mkdir()
             (recovery / 'failures.json').write_bytes((runner / 'failures.json').read_bytes())
             save = subprocess.run(['bash', '-e', '-c', workflow_step('Save failure journal')], cwd=runner, env=env, capture_output=True, text=True)
             self.assertEqual(save.returncode, 0, save.stderr)
             git(api, 'fetch', 'origin', 'main')
+            self.assertEqual(git(api, 'rev-list', '--count', 'origin/main'), '3')
+            self.assertEqual(git(api, 'log', '-1', '--pretty=%s', 'origin/main'), 'Update asset failure journal')
             self.assertEqual(git(api, 'show', 'origin/main:config.json'), 'new pinned config')
             self.assertEqual(git(api, 'show', 'origin/main:migrations.json'), 'new migration')
             self.assertEqual(git(api, 'show', 'origin/main:failures.json'), 'new failures')
@@ -226,9 +252,8 @@ class EntrypointSafetyTests(unittest.TestCase):
             git(runner, 'push', 'origin', 'HEAD:main')
             git(root, 'clone', 'remote.git', 'api')
             api = root / 'api'
-            env = {**os.environ, 'MIRROR_CONFIG_DIR': '.', 'MANAGEMENT_TOKEN': 'test', 'MANAGEMENT_BRANCH': 'main',
-                   'RUNNER_TEMP': directory, 'GITHUB_OUTPUT': str(root / 'output'),
-                   'PREPARE_OUTCOME': 'success', 'JOURNAL_PRESENT': 'true', 'MIRROR_OUTCOME': 'failure', 'MIRROR_OUTCOME': 'success'}
+            env = base_env(directory, GITHUB_OUTPUT=str(root / 'output'),
+                           PREPARE_OUTCOME='success', JOURNAL_PRESENT='true', MIRROR_OUTCOME='success')
             def run(step):
                 return subprocess.run(['bash', '-e', '-c', workflow_step(step)], cwd=runner, env=env, capture_output=True, text=True)
             self.assertEqual(run('Refresh failure journal').returncode, 0)
@@ -249,11 +274,11 @@ class EntrypointSafetyTests(unittest.TestCase):
             self.assertNotEqual(save.returncode, 0, save.stderr)
             self.assertEqual(git(api, 'show', 'origin/main:failures.json'), 'racing remote')
             self.assertEqual((root / 'failure-journal-recovery' / 'failures.json').read_bytes(), b'local exact\n')
-            # Even if artifact upload fails, the next workflow shell refuses to run.
+            # Recovery artifact retains local bytes; next run refreshes from remote tip.
             env['PATH'] = os.environ['PATH']
             next_run = run('Refresh failure journal')
-            self.assertNotEqual(next_run.returncode, 0)
-            self.assertIn('unresolved', next_run.stderr.lower())
+            self.assertEqual(next_run.returncode, 0, next_run.stderr)
+            self.assertEqual((runner / 'failures.json').read_text(), 'racing remote\n')
             text = (Path(__file__).resolve().parents[1] / '.github/workflows/mirror.yml').read_text()
             upload = text.split('      - name: Upload failure journal recovery\n', 1)[1]
             self.assertIn("steps.save-journal.outcome == 'failure' && steps.prepare-journal.outputs.present == 'true'", upload)
