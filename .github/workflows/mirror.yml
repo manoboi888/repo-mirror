@@ -108,7 +108,7 @@ jobs:
           IGNORE: ${{ inputs.ignore_releases || 'keep' }}
         run: |
           set -euo pipefail
-          if [[ "$REMOVE" == true && ( "$ADD" == true || -n "$DEST" || "$VISIBILITY" != unchanged && "$VISIBILITY" != "" || "$IGNORE" != keep ) ]]; then
+          if [[ "$REMOVE" == true && ( "$ADD" == true || "$VISIBILITY" != unchanged && "$VISIBILITY" != "" || "$IGNORE" != keep ) ]]; then
             echo 'Remove cannot be combined with add or destination settings' >&2; exit 1
           fi
           if [[ ( "$ADD" == true || "$REMOVE" == true || -n "$DEST" || "$VISIBILITY" != unchanged && "$VISIBILITY" != "" || "$IGNORE" != keep ) && -z "${URLS//[[:space:]]/}" ]]; then

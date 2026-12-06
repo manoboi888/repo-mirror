@@ -704,10 +704,27 @@ def add_to_config_pinned(config, source_urls, github_source, forgejo_source, dst
     return changed
 
 
-def remove_from_config(config, source_urls, *, destination_profile=None):
-    """Remove repository entries or discovery rules from config without deleting mirrors."""
+def _copy_effective_name(entry, copy_cfg, *, kind, base_url, owner, name, rule_by_url):
+    from repo_mirror.sources import destination_name
+
+    if 'name' in copy_cfg:
+        return copy_cfg['name']
+    discovered_by = entry.get('discovered_by')
+    if isinstance(discovered_by, str) and discovered_by.lower() in rule_by_url:
+        owner_rule, _, _ = rule_by_url[discovered_by.lower()]
+        ov = next(
+            (v for k, v in owner_rule.get('overrides', {}).items() if k.lower() == name.lower()),
+            None,
+        )
+        prefix = owner_rule.get('destination_name_prefix') or ('mirror-' + owner.replace('/', '-'))
+        return ov['name'] if (ov and 'name' in ov) else f'{prefix}-{name}'
+    return destination_name({'type': kind, 'base_url': base_url, 'owner': owner}, name)
+
+
+def remove_from_config(config, source_urls, destination="", *, destination_profile=None):
+    """Remove repository entries, single mirror copies, or discovery rules from config without deleting mirrors."""
     import copy
-    from repo_mirror.config_named import normalize_config
+    from repo_mirror.config_named import mirror_copies, normalize_config, publish_mirror_route
 
     normalized = normalize_config(config, selected_destination=destination_profile)
     candidate = copy.deepcopy(config)
@@ -716,6 +733,12 @@ def remove_from_config(config, source_urls, *, destination_profile=None):
         classify_source_url(part.strip(), candidate, probe_live=False)
         for part in source_urls.split(',')
     ]
+    if destination:
+        if any(item.kind == 'rule' for item in classified):
+            raise ValueError('destination name is derived per repository for a discovery rule')
+        repo_items = [item for item in classified if item.kind == 'repository']
+        if len(repo_items) != 1 or len(destination) > 100 or not NAME.fullmatch(destination) or destination in ('.', '..'):
+            raise ValueError('custom destination requires one URL and a valid repository name')
     rules = candidate.get('auto_discoveries', [])
     rule_by_url = {}
     for rule in rules:
@@ -729,9 +752,37 @@ def remove_from_config(config, source_urls, *, destination_profile=None):
         if item.kind == 'repository'
     }
     kept_repos = []
+    removed_copy = False
     for entry in candidate['repositories']:
-        _, e_base, e_owner, e_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
+        e_kind, e_base, e_owner, e_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
         if (e_base.lower(), e_owner.lower(), e_name.lower()) in repo_identities:
+            if destination:
+                if profile not in entry['mirrors']:
+                    kept_repos.append(entry)
+                    continue
+                copies = mirror_copies(entry['mirrors'][profile])
+                kept_copies = [
+                    copy_cfg
+                    for copy_cfg in copies
+                    if _copy_effective_name(
+                        entry,
+                        copy_cfg,
+                        kind=e_kind,
+                        base_url=e_base,
+                        owner=e_owner,
+                        name=e_name,
+                        rule_by_url=rule_by_url,
+                    ).lower()
+                    != destination.lower()
+                ]
+                if len(kept_copies) == len(copies):
+                    kept_repos.append(entry)
+                    continue
+                removed_copy = True
+                if kept_copies:
+                    entry['mirrors'][profile] = publish_mirror_route(kept_copies)
+                    kept_repos.append(entry)
+                    continue
             discovered_by = entry.get('discovered_by')
             if isinstance(discovered_by, str) and discovered_by.lower() in rule_by_url:
                 owner_rule, _, _ = rule_by_url[discovered_by.lower()]
@@ -748,6 +799,8 @@ def remove_from_config(config, source_urls, *, destination_profile=None):
                 kept_repos.append(entry)
             continue
         kept_repos.append(entry)
+    if destination and not removed_copy:
+        raise ValueError('destination copy is not configured')
     candidate['repositories'] = kept_repos
 
     rule_urls_to_remove = {item.url.lower() for item in classified if item.kind == 'rule' and item.existing}
@@ -834,7 +887,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.urls.strip():
         raise ValueError("at least one repository URL is required")
-    if args.remove and (args.destination or args.visibility not in ("private", "unchanged")
+    if args.remove and (args.visibility != "unchanged"
                         or args.ignore_releases != "keep"):
         raise ValueError("remove cannot be combined with destination settings")
     ignore_releases = None if args.ignore_releases == "keep" else args.ignore_releases == "true"
@@ -889,7 +942,8 @@ def main(argv=None):
                                        ignore_releases=ignore_releases,
                                        destination_profile=destination_profile)
     else:
-        changed = (remove_from_config(config, args.urls, destination_profile=destination_profile) if args.remove else
+        changed = (remove_from_config(config, args.urls, destination=args.destination,
+                                      destination_profile=destination_profile) if args.remove else
                    add_to_config(config, args.urls, args.destination,
                                  None if args.visibility == "unchanged" else args.visibility,
                                  ignore_releases=ignore_releases,
