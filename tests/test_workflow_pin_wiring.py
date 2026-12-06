@@ -64,8 +64,10 @@ class WorkflowPinWiringTests(unittest.TestCase):
         for binding in ('MIRROR_APP_ID: ${{ secrets.MIRROR_APP_ID }}',
                         'MIRROR_APP_PRIVATE_KEY: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}',
                         'MIRROR_TIMESTAMP_SECRET: ${{ secrets.MIRROR_TIMESTAMP_SECRET }}',
-                        'DESTINATION_OWNER: ${{ vars.MIRROR_OWNER }}'):
+                        'DESTINATION_OWNER: ${{ vars.MIRROR_OWNER }}',
+                        'DESTINATION_OWNERS: ${{ vars.MIRROR_OWNERS }}'):
             self.assertIn(binding, step)
+        self.assertEqual(WORKFLOW.read_text().count('DESTINATION_OWNERS: ${{ vars.MIRROR_OWNERS }}'), 2)
 
     def test_remove_never_pins(self):
         record, _ = run_configure(True)

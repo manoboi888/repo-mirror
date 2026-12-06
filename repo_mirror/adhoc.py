@@ -543,8 +543,10 @@ def add_to_config_pinned(config, source_urls, github_source, forgejo_source, dst
     requested = [(item.source_type, item.base_url.lower(), item.owner.lower(), item.name.lower()) for item in repo_items]
     normalized = normalize_config(candidate, selected_destination=destination_profile)
     profile = normalized.get('destination_profile')
-    if profile and (profile['url'] != 'https://github.com' or profile['owner'].lower() != owner.lower()):
+    if profile and profile['url'] != 'https://github.com':
         raise ValueError('destination profile runtime mismatch')
+    if profile and profile['owner'].lower() != owner.lower():
+        raise ValueError('destination owner is not allowed')
     if account_type not in ('personal', 'organization') or not isinstance(owner, str) or not NAME.fullmatch(owner):
         raise ValueError('invalid destination account')
     if not requested:
@@ -841,12 +843,13 @@ def main(argv=None):
         from repo_mirror.config_json import unique_pairs
         config = json.load(f, object_pairs_hook=unique_pairs)
     if args.auto_pin and not args.remove:
-        from repo_mirror.authentications import resolve_destination_credentials
+        from repo_mirror.authentications import parse_destination_owners, resolve_destination_credentials
         from repo_mirror.github_api import API, SourceAPI, AppTokenProvider
         from repo_mirror.config_named import normalize_config
         from repo_mirror.destination_profile import validate_runtime
         runtime = normalize_config(config, selected_destination=destination_profile)
         owner = os.environ.get('DESTINATION_OWNER', '')
+        allowed_owners = parse_destination_owners(owner, os.environ.get('DESTINATION_OWNERS'))
         account_type = runtime.get('account_type')
         configured_type = os.environ.get('DESTINATION_ACCOUNT_TYPE')
         if configured_type and account_type and configured_type != account_type:
@@ -854,6 +857,7 @@ def main(argv=None):
         account_type = configured_type or account_type
         if account_type not in ('personal', 'organization'):
             raise ValueError('account_type must be personal or organization')
+        dest_owner = owner
         if runtime.get('destination_profile'):
             validate_runtime(
                 runtime['destination_profile'],
@@ -862,7 +866,9 @@ def main(argv=None):
                 owner,
                 authentications=config.get('authentications'),
                 has_authentications=('authentications' in config),
+                allowed_owners=allowed_owners,
             )
+            dest_owner = runtime['destination_profile']['owner']
         app_id = os.environ.get('MIRROR_APP_ID', '')
         private_key = os.environ.get('MIRROR_APP_PRIVATE_KEY')
         if not app_id or not private_key:
@@ -871,12 +877,12 @@ def main(argv=None):
         dest_creds = resolve_destination_credentials(config, runtime['selected_destination'])
         os.environ.pop('MIRROR_APP_PRIVATE_KEY', None)
         dest_token = (
-            AppTokenProvider(dest_creds['app_id'], dest_creds['private_key'], owner, account_type)
+            AppTokenProvider(dest_creds['app_id'], dest_creds['private_key'], dest_owner, account_type)
             if dest_creds is not None
             else src_token
         )
         changed = add_to_config_pinned(config, args.urls, SourceAPI(src_token), API(), API(dest_token),
-                                       owner=owner,
+                                       owner=dest_owner,
                                        account_type=account_type,
                                        destination=args.destination,
                                        visibility=None if args.visibility == 'unchanged' else args.visibility,

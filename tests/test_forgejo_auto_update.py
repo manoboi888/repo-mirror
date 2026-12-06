@@ -522,3 +522,113 @@ sys.exit(0 if status == 143 else 1)
         self.assertIn('Updater failed: configuration', stderr.getvalue())
         self.assertFalse((tmp / 'state').exists())
         self.assertFalse((tmp / 'result').exists())
+
+    def test_launcher_names_rejected_destination_and_keeps_generic_fallback(self):
+        tmp = self.tmp_path
+        repo, helper = fixture(tmp)
+        secret_val = 'super-secret-value'
+        base_auths = {'fj': {'type': 'forgejo-token', 'token': {'from_env': 'FORGEJO_DEST_TOKEN'}}}
+        base_extra = ['--lock', str(tmp / 'scheduler.lock'), '--owner', 'bot']
+
+        # 1. Unknown selection
+        unknown_cfg = {
+            'authentications': base_auths,
+            'destinations': {'local': {'type': 'forgejo', 'url': 'http://127.0.0.1:3000', 'owner': 'bot', 'auth': 'fj'}},
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(unknown_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'unknown dest')
+        with patch.dict(os.environ, {'FORGEJO_DEST_TOKEN': secret_val}):
+            res = launch(tmp, repo, helper, extra=[*base_extra, '--destination', 'missing-dest'])
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('missing-dest', res.stderr)
+        self.assertIn('unknown destination', res.stderr)
+        self.assertNotIn('127.0.0.1', res.stderr)
+        self.assertNotIn(secret_val, res.stderr)
+        self.assertFalse((tmp / 'result').exists())
+
+        # 2. Duplicate destination namespace detected before downloaded code runs
+        dup_cfg = {
+            'authentications': base_auths,
+            'destinations': {
+                'd1': {'type': 'forgejo', 'url': 'http://127.0.0.1:3000', 'owner': 'bot', 'auth': 'fj'},
+                'd2': {'type': 'forgejo', 'url': 'http://127.0.0.1:3000', 'owner': 'BOT', 'auth': 'fj'},
+            },
+            'default_destination': 'd1',
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(dup_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'dup ns')
+        with patch.dict(os.environ, {'FORGEJO_DEST_TOKEN': secret_val}):
+            res = launch(tmp, repo, helper, extra=base_extra)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('d1', res.stderr)
+        self.assertIn('duplicate destination namespace', res.stderr)
+        self.assertNotIn('127.0.0.1', res.stderr)
+        self.assertNotIn(secret_val, res.stderr)
+        self.assertFalse((tmp / 'result').exists())
+
+        # 3. Provider mismatch
+        mismatch_cfg = {
+            'authentications': {'gh': {'type': 'github-app', 'app_id': {'from_env': 'A'}, 'private_key': {'from_env': 'K'}}},
+            'destinations': {'gh-dest': {'type': 'github', 'url': 'https://github.com', 'owner': 'bot', 'auth': 'gh'}},
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(mismatch_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'provider mismatch')
+        res = launch(tmp, repo, helper, extra=base_extra)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('gh-dest', res.stderr)
+        self.assertIn('destination provider mismatch', res.stderr)
+        self.assertNotIn('github.com', res.stderr)
+        self.assertFalse((tmp / 'result').exists())
+
+        # 4. Generic fallback for shapes without a selection (e.g., flat invalid list)
+        (repo / 'config-forgejo.json').write_text('["https://evil.invalid/repo"]')
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'generic fallback')
+        res = launch(tmp, repo, helper)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('Updater failed: manifest validation', res.stderr)
+        self.assertFalse((tmp / 'result').exists())
+
+    def test_launcher_refuses_disallowed_owner_vs_url_mismatch(self):
+        tmp = self.tmp_path
+        repo, helper = fixture(tmp)
+        secret_val = 'super-secret-value'
+        base_auths = {'fj': {'type': 'forgejo-token', 'token': {'from_env': 'FORGEJO_DEST_TOKEN'}}}
+        base_extra = ['--lock', str(tmp / 'scheduler.lock'), '--owner', 'bot', '--port', '3000']
+
+        # 1. URL matches, owner does not match -> destination owner is not allowed
+        owner_cfg = {
+            'authentications': base_auths,
+            'destinations': {'local': {'type': 'forgejo', 'url': 'http://127.0.0.1:3000', 'owner': 'other-bot', 'auth': 'fj'}},
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(owner_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'owner not allowed')
+        with patch.dict(os.environ, {'FORGEJO_DEST_TOKEN': secret_val}):
+            res = launch(tmp, repo, helper, extra=base_extra)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('Updater failed: destination local: destination owner is not allowed', res.stderr)
+        self.assertNotIn('destination profile runtime mismatch', res.stderr)
+        self.assertNotIn('127.0.0.1', res.stderr)
+        self.assertNotIn('other-bot', res.stderr)
+        self.assertNotIn(secret_val, res.stderr)
+        self.assertFalse((tmp / 'result').exists())
+
+        # 2. Owner matches, URL does not match -> destination profile runtime mismatch
+        url_cfg = {
+            'authentications': base_auths,
+            'destinations': {'local': {'type': 'forgejo', 'url': 'http://127.0.0.1:3001', 'owner': 'bot', 'auth': 'fj'}},
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(url_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'url mismatch')
+        with patch.dict(os.environ, {'FORGEJO_DEST_TOKEN': secret_val}):
+            res = launch(tmp, repo, helper, extra=base_extra)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('Updater failed: destination local: destination profile runtime mismatch', res.stderr)
+        self.assertNotIn('destination owner is not allowed', res.stderr)
+        self.assertNotIn('127.0.0.1', res.stderr)
+        self.assertNotIn(secret_val, res.stderr)
+        self.assertFalse((tmp / 'result').exists())
