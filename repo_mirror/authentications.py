@@ -94,6 +94,29 @@ def validate_authentications(authentications):
     return authentications
 
 
+def _destination_namespace(settings):
+    """Return the canonical ``((scheme, host, port), owner_lower)`` namespace for a profile."""
+    u = urlsplit(settings["url"])
+    scheme = u.scheme.lower()
+    port = u.port or (443 if scheme == "https" else 80)
+    return ((scheme, u.hostname.lower(), port), settings["owner"].lower())
+
+
+def parse_destination_owners(primary_owner, raw_allowlist):
+    """Return lowercased allowed destination owners from primary and optional CSV allowlist."""
+    allowed = {primary_owner.lower()}
+    if not raw_allowlist:
+        return allowed
+    parts = [part.strip() for part in raw_allowlist.split(",")]
+    if not parts or any(
+        not part or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", part) or part in (".", "..")
+        for part in parts
+    ):
+        raise ValueError("invalid destination owner allowlist")
+    allowed.update(part.lower() for part in parts)
+    return allowed
+
+
 def validate_destinations(config, provider, *, allow_empty_legacy=False):
     """Validate `authentications`, `destinations`, and `default_destination`."""
     has_authentications = "authentications" in config
@@ -105,6 +128,7 @@ def validate_destinations(config, provider, *, allow_empty_legacy=False):
         raise ValueError("at least one destination profile is required")
     from repo_mirror.destination_profile import validate_profile
 
+    seen_namespaces = set()
     for name, settings in destinations.items():
         if not isinstance(name, str) or not name or not isinstance(settings, dict):
             raise ValueError("invalid destination profile")
@@ -115,6 +139,10 @@ def validate_destinations(config, provider, *, allow_empty_legacy=False):
                 authentications=authentications,
                 has_authentications=has_authentications,
             )
+            namespace = _destination_namespace(settings)
+            if namespace in seen_namespaces:
+                raise ValueError("duplicate destination namespace")
+            seen_namespaces.add(namespace)
         elif allow_empty_legacy:
             if settings not in ({}, {"account_type": "personal"}, {"account_type": "organization"}):
                 raise ValueError("invalid destination profile")

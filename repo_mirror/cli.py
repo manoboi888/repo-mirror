@@ -83,6 +83,8 @@ def main(argv=None):
             or owner in (".", "..")
         ):
             raise ValueError("GH_TOKEN and valid DESTINATION_OWNER are required")
+        from repo_mirror.authentications import parse_destination_owners, resolve_destination_credentials
+        allowed_owners = parse_destination_owners(owner, os.environ.get("DESTINATION_OWNERS"))
         selected_destination = os.environ.get("MIRROR_DESTINATION") or None
         with open(args.config, 'rb') as f:
             from repo_mirror.config_json import unique_pairs
@@ -90,6 +92,7 @@ def main(argv=None):
             raw_config = json.loads(config_bytes, object_pairs_hook=unique_pairs)
         config = normalize_config(raw_config, selected_destination=selected_destination)
         selected_dest_name = config['selected_destination']
+        dest_owner = owner
         if 'destination_profile' in config:
             from repo_mirror.destination_profile import validate_runtime
             validate_runtime(
@@ -99,7 +102,9 @@ def main(argv=None):
                 owner,
                 authentications=raw_config.get('authentications'),
                 has_authentications=('authentications' in raw_config),
+                allowed_owners=allowed_owners,
             )
+            dest_owner = config['destination_profile']['owner']
         environment_type = os.environ.get("DESTINATION_ACCOUNT_TYPE") or None
         if environment_type is not None and environment_type != config['account_type']:
             raise ValueError("destination account type mismatch")
@@ -107,12 +112,11 @@ def main(argv=None):
         if account_type not in ("personal", "organization"):
             raise ValueError("account_type must be personal or organization")
         src_token = AppTokenProvider(app_id or "", private_key, owner, account_type) if (app_id or private_key) else token
-        from repo_mirror.authentications import resolve_destination_credentials
         dest_creds = resolve_destination_credentials(raw_config, selected_dest_name)
     finally:
         os.environ.pop("MIRROR_APP_PRIVATE_KEY", None)
     if dest_creds is not None:
-        dest_token = AppTokenProvider(dest_creds['app_id'], dest_creds['private_key'], owner, account_type)
+        dest_token = AppTokenProvider(dest_creds['app_id'], dest_creds['private_key'], dest_owner, account_type)
     else:
         dest_token = src_token
     entries = config["repositories"]
@@ -177,7 +181,7 @@ def main(argv=None):
     management_store = None
     recovery_store = None
     if config.get('auto_discoveries'):
-        pre_transaction = transaction_from_environment(os.environ, args.config, owner, destination_api=dst)
+        pre_transaction = transaction_from_environment(os.environ, args.config, dest_owner, destination_api=dst)
         if pre_transaction is not None:
             resumed = pre_transaction.recover()
             if resumed or pre_transaction.store.pending():
@@ -197,7 +201,7 @@ def main(argv=None):
                 store = store_from_environment(os.environ, args.config)
                 if store is None:
                     return None
-                pending_tx = transaction_from_environment(os.environ, args.config, owner, destination_api=dst)
+                pending_tx = transaction_from_environment(os.environ, args.config, dest_owner, destination_api=dst)
                 if pending_tx is not None and pending_tx.store.pending():
                     return None
                 return store
@@ -214,7 +218,7 @@ def main(argv=None):
                 config_bytes,
                 recovery_store,
                 source_client,
-                GitHubDestinationOnboardingAdapter(dst, owner, account_type),
+                GitHubDestinationOnboardingAdapter(dst, dest_owner, account_type),
                 {"https://github.com": ("x-access-token", src_token)},
                 github_metadata_token=src_token,
                 profile=selected_dest_name,
@@ -243,7 +247,7 @@ def main(argv=None):
             management_store,
             source_client,
             dst,
-            owner=owner,
+            owner=dest_owner,
             account_type=account_type,
             selected_destination=selected_destination,
         )
@@ -406,7 +410,7 @@ def main(argv=None):
     batched_sources = None
     use_graphql = config.get(GRAPHQL_CONFIG_KEY, True)
     if use_graphql and plan:
-        dest_repos = [(owner, destination_name(source, name)) for _, source, name in plan]
+        dest_repos = [(dest_owner, destination_name(source, name)) for _, source, name in plan]
         batched_destinations = GraphQLClient(dst).fetch_repositories_metadata(
             dest_repos,
             allow_not_found=True,
@@ -446,7 +450,7 @@ def main(argv=None):
                 failures.append((repo_index, conflict_reason))
                 continue
         dest = destination_name(source, name)
-        target = f"{GITHUB}/repos/{quote(owner, safe='')}/{quote(dest, safe='')}"
+        target = f"{GITHUB}/repos/{quote(dest_owner, safe='')}/{quote(dest, safe='')}"
         try:
             with timed(
                 f"step destination-preflight source_repo={safe_label(source.get('owner'))}/{safe_label(name)} target=destination"
@@ -455,11 +459,11 @@ def main(argv=None):
                 legacy = settings.get("legacy")
                 if legacy is not None:
                     from repo_mirror.migration_attestation import github_claim, verify
-                    verify(github_claim(source, name, owner), legacy.get("signature"), os.environ.get("MIRROR_TIMESTAMP_SECRET", ""))
+                    verify(github_claim(source, name, dest_owner), legacy.get("signature"), os.environ.get("MIRROR_TIMESTAMP_SECRET", ""))
                 marker = (source_marker({**source, "owner": legacy["source_owner"]}, legacy["source_name"])
                           if legacy is not None else source_marker(source, name))
                 if batched_destinations is not None:
-                    existing = batched_destinations[(owner.lower(), dest.lower())]
+                    existing = batched_destinations[(dest_owner.lower(), dest.lower())]
                 else:
                     existing = get_existing(dst, target)
                 check_existing(existing, marker)
@@ -511,7 +515,7 @@ def main(argv=None):
                         kwargs["journal"] = journal
                     if wipe_thresholds is not None:
                         kwargs["wipe_thresholds"] = wipe_thresholds
-                    relocation = mirror_repository(source, name, owner, src, dst, dest_token, account_type, **kwargs)
+                    relocation = mirror_repository(source, name, dest_owner, src, dst, dest_token, account_type, **kwargs)
                 if isinstance(relocation, dict):
                     print(f"repository {repo_index} source relocation detected; migration deferred", file=sys.stderr, flush=True)
                 detail = None
@@ -607,7 +611,7 @@ def main(argv=None):
             transaction = pre_transaction
         elif relocations:
             from repo_mirror.github_migration import transaction_from_environment
-            transaction = transaction_from_environment(os.environ, args.config, owner, destination_api=dst)
+            transaction = transaction_from_environment(os.environ, args.config, dest_owner, destination_api=dst)
     except Exception as exc:
         if relocations:
             migration_failures.append(f"migration store unavailable: {error_detail(exc)}")

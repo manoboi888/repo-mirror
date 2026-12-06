@@ -39,12 +39,15 @@ def validate_profile(settings, provider, *, authentications=None, has_authentica
     return settings
 
 
-def validate_runtime(settings, provider, url, owner, *, authentications=None, has_authentications=None):
+def validate_runtime(settings, provider, url, owner, *, authentications=None, has_authentications=None, allowed_owners=None):
     validate_profile(
         settings,
         provider,
         authentications=authentications,
         has_authentications=has_authentications,
     )
-    if settings['url'] != url or settings['owner'].lower() != owner.lower():
+    if settings['url'] != url:
         raise ValueError('destination profile runtime mismatch')
+    allowed = {owner.lower()} if allowed_owners is None else {o.lower() for o in allowed_owners}
+    if settings['owner'].lower() not in allowed:
+        raise ValueError('destination owner is not allowed')
