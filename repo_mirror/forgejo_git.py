@@ -217,18 +217,19 @@ class ForgejoDestination:
         return repo
 
     def begin_initialization(self, name, source, *, expected_id=None, visibility='private'):
-        """Conservatively migrate legacy mirrors through a full-history pass."""
+        """Pin destination identity and normalize legacy initialized:v1 markers."""
         self.run_pin = None
         repo = self.ensure_repository(name, source, expected_id=expected_id, visibility=visibility)
         private = visibility == 'private'
         owner, source_name = _source(source)
         marker = _source_marker(source)
-        if repo["description"] == marker:
+        initialized = marker + " [repo-mirror:initialized:v1]"
+        if repo["description"] == initialized:
             expected_id = repo['id']
-            self._read_pinned(name, marker, expected_id, marker, private)
+            self._read_pinned(name, marker, expected_id, initialized, private)
             self.api.request("PATCH", f"/api/v1/repos/{self.owner}/{_name(name)}",
-                             {"description": marker + " [repo-mirror:initializing:v1]"})
-            repo = self._read_pinned(name, marker, expected_id, marker + " [repo-mirror:initializing:v1]", private)
+                             {"description": marker})
+            repo = self._read_pinned(name, marker, expected_id, marker, private)
         self.run_pin = (repo['id'], repo['description'], private)
         return repo["description"] == marker + " [repo-mirror:initializing:v1]"
 
@@ -248,13 +249,15 @@ class ForgejoDestination:
         self._verify(repo, name, marker, actions=True, private=private)
         expected_id = repo['id']
         initializing = marker + " [repo-mirror:initializing:v1]"
-        if repo["description"] != initializing:
+        initialized = marker + " [repo-mirror:initialized:v1]"
+        current = repo["description"]
+        if current not in (initializing, initialized):
             raise RuntimeError("Forgejo repository identity, provenance, privacy or Actions not verified")
-        self._read_pinned(name, marker, expected_id, initializing, private)
-        self.api.request("PATCH", path, {"description": marker + " [repo-mirror:initialized:v1]"})
-        self._read_pinned(name, marker, expected_id, marker + " [repo-mirror:initialized:v1]", private)
+        self._read_pinned(name, marker, expected_id, current, private)
+        self.api.request("PATCH", path, {"description": marker})
+        self._read_pinned(name, marker, expected_id, marker, private)
         if expected is not None:
-            self.run_pin = (expected_id, marker + " [repo-mirror:initialized:v1]", private)
+            self.run_pin = (expected_id, marker, private)
 
 
 def _pinned_privacy(expected):
