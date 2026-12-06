@@ -463,11 +463,20 @@ def _add_to_config_named(config, classified, destination="", visibility=None, ig
         if isinstance(raw_route, dict):
             if destination:
                 _, _, saved_owner, saved_name = parse_repo_url(entry['source']['url'], source_type=entry['source'].get('type'))
-                current_name = raw_route.get('name', 'mirror-' + saved_owner + '-' + saved_name)
-                if protect_pins and 'id' in raw_route and destination != current_name:
-                    raise ValueError('cannot rename pinned destination without explicit reconciliation')
-                raw_route['name'] = destination
-            targets = [raw_route]
+                default_name = 'mirror-' + saved_owner.replace('/', '-') + '-' + saved_name
+                current_name = raw_route.get('name', default_name)
+                if destination.lower() == current_name.lower():
+                    targets = [raw_route]
+                elif protect_pins and 'id' in raw_route:
+                    new_copy = {'name': destination}
+                    copies = [raw_route, new_copy]
+                    entry['mirrors'][profile] = publish_mirror_route(copies)
+                    targets = [new_copy]
+                else:
+                    raw_route['name'] = destination
+                    targets = [raw_route]
+            else:
+                targets = [raw_route]
         else:
             copies = mirror_copies(raw_route)
             if destination:

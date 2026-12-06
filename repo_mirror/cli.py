@@ -295,8 +295,15 @@ def main(argv=None):
             ]
             if matched_entries:
                 if custom and len(matched_entries) > 1:
-                    raise ValueError('cannot rename multi-copy destination')
-                if custom or visibility != "unchanged":
+                    matching_copy = [
+                        e for e in matched_entries
+                        if destination_name(e, e['name']).lower() == custom.lower()
+                    ]
+                    if not matching_copy:
+                        raise ValueError('cannot rename multi-copy destination')
+                    if visibility != "unchanged":
+                        matching_copy[0].setdefault('mirror', {})['visibility'] = visibility
+                elif custom or visibility != "unchanged":
                     for matched_entry in matched_entries:
                         mirror = matched_entry.setdefault('mirror', {})
                         if custom:
@@ -340,6 +347,13 @@ def main(argv=None):
         plan.append((len(entries), entry, name))
     known_rules = {rule['url'] for rule in config.get('auto_discoveries', ())}
     plan = filter_plan(plan, selected_urls, case_insensitive=True, known_rules=known_rules)
+    if custom and selected_urls and selected_urls.strip():
+        target_name = custom.lower()
+        matched_plan = [
+            item for item in plan if destination_name(item[1], item[2]).lower() == target_name
+        ]
+        if matched_plan:
+            plan = matched_plan
     from repo_mirror.source_recreate_recovery import recreate_conflict_key, recreate_conflict_map
 
     recreate_conflicts = recreate_conflict_map(recreate_result.conflicts) if recreate_result is not None else {}
