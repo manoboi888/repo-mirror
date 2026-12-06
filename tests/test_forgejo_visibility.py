@@ -105,7 +105,7 @@ class ForgejoVisibilityTests(unittest.TestCase):
 
     def pinned(self, private):
         return {'full_name': 'dest/copy', 'id': 22, 'private': private, 'has_actions': False,
-                'description': MARKER + INITIALIZED}
+                'description': MARKER}
 
     def test_new_mirror_creation_and_initialization_respect_visibility(self):
         for options, private in (({}, True), ({'visibility': 'private'}, True),
@@ -115,7 +115,8 @@ class ForgejoVisibilityTests(unittest.TestCase):
                 self.assertEqual(code, 0, stderr)
                 self.assertIs(mutations[0][1]['private'], private)
                 self.assertEqual(mutations[1:], [('PATCH', {'has_actions': False}),
-                                                  ('PATCH', {'description': MARKER + INITIALIZED})])
+                                                  ('PATCH', {'description': MARKER})])
+                self.assertEqual(repo['description'], MARKER)
                 self.assertIs(repo['private'], private)
                 self.assertTrue(git)
 

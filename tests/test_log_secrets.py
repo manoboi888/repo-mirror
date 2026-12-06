@@ -98,7 +98,7 @@ class LogSecretsTests(unittest.TestCase):
     def test_safe_label_redacts_high_entropy_with_non_archive_suffix_or_secret_prefix(self):
         for value in (
             "mX9qR-2pL7v-K4nT8-wZ3bJ-0cY5-snap-987654",
-            "mirror-example-owner-ps5-app-bak-20261126T072618Z",
+            "mirror-example-owner-v2-app-bak-20261126T072618Z",
             "aB7cD-9eF2g-H4iJ6-kL8mN-0pQ3r-S5tU7-vWxYz-wipe-20261126T072618Z",
         ):
             with self.subTest(value=value):

@@ -17,7 +17,7 @@ class ProvisionTests(unittest.TestCase):
 
     def test_initialization_transition_rejects_replacement_after_patch(self):
         marker = 'repo-mirror-source: github.com/mirror-owner/project'
-        for operation, initial in (('begin_initialization', marker),
+        for operation, initial in (('begin_initialization', marker + ' [repo-mirror:initialized:v1]'),
                                    ('complete_initialization', marker + ' [repo-mirror:initializing:v1]')):
             with self.subTest(operation=operation):
                 class API:
@@ -42,21 +42,58 @@ class ProvisionTests(unittest.TestCase):
         with self.assertRaises(APIError):
             ForgejoDestination(API(), 'mirror').complete_initialization('project', 'mirror-owner/project')
 
-    def test_legacy_mirror_is_migrated_conservatively_and_completion_is_verified(self):
+    def test_initializing_mirror_completes_with_bare_marker_and_is_verified(self):
         marker = 'repo-mirror-source: github.com/mirror-owner/project'
         class API:
             def __init__(self):
                 self.repo = {'id': 1, 'full_name': 'mirror/project', 'private': True,
-                             'has_actions': False, 'description': marker}
+                             'has_actions': False, 'description': marker + ' [repo-mirror:initializing:v1]'}
+                self.patches = []
             def request(self, method, path, payload=None):
-                if method == 'PATCH': self.repo.update(payload)
+                if method == 'PATCH':
+                    self.patches.append(dict(payload))
+                    self.repo.update(payload)
                 return dict(self.repo)
         api = API()
         dest = ForgejoDestination(api, 'mirror')
         self.assertTrue(dest.begin_initialization('project', 'mirror-owner/project'))
         self.assertTrue(dest.begin_initialization('project', 'mirror-owner/project'))
-        dest.complete_initialization('project', 'mirror-owner/project')
+        self.assertEqual(api.patches, [])
+        dest.complete_initialization('project', 'mirror-owner/project', expected=dest.run_pin)
+        self.assertEqual(api.repo['description'], marker)
+        self.assertEqual(dest.run_pin, (1, marker, True))
+        self.assertEqual(api.patches, [{'description': marker}])
         self.assertFalse(dest.begin_initialization('project', 'mirror-owner/project'))
+        self.assertEqual(api.patches, [{'description': marker}])
+
+    def test_legacy_initialized_marker_is_normalized_to_bare_marker_and_verified_clean(self):
+        marker = 'repo-mirror-source: github.com/mirror-owner/project'
+        legacy = marker + ' [repo-mirror:initialized:v1]'
+        for method_name in ('begin_initialization', 'complete_initialization'):
+            with self.subTest(method=method_name):
+                class API:
+                    def __init__(self):
+                        self.repo = {'id': 1, 'full_name': 'mirror/project', 'private': True,
+                                     'has_actions': False, 'description': legacy}
+                        self.patches = []
+                    def request(self, method, path, payload=None):
+                        if method == 'PATCH':
+                            self.patches.append(dict(payload))
+                            self.repo.update(payload)
+                        return dict(self.repo)
+                api = API()
+                dest = ForgejoDestination(api, 'mirror')
+                if method_name == 'begin_initialization':
+                    self.assertFalse(dest.begin_initialization('project', 'mirror-owner/project'))
+                    self.assertEqual(dest.run_pin, (1, marker, True))
+                else:
+                    dest.complete_initialization('project', 'mirror-owner/project', expected=(1, legacy, True))
+                    self.assertEqual(dest.run_pin, (1, marker, True))
+                self.assertEqual(api.repo['description'], marker)
+                self.assertEqual(api.patches, [{'description': marker}])
+                # Subsequent run verifies clean without patching again.
+                self.assertFalse(dest.begin_initialization('project', 'mirror-owner/project'))
+                self.assertEqual(api.patches, [{'description': marker}])
 
     def test_create_private_repository_with_provenance_and_actions_disabled(self):
         class API:

@@ -47,8 +47,10 @@ class ForgejoDestinationMarkerTests(unittest.TestCase):
 
     def test_forgejo_marker_from_the_original_binding_is_accepted(self):
         marker = _source_marker('mirror-owner/mirror-fixture-owner-test-repo')
-        repo = repository(marker + ' [repo-mirror:initialized:v1]')
-        self.policy._verify_repo(repo, entry(marker), 'mirror-fixture-owner-test-repo')
+        for suffix in ('', ' [repo-mirror:initialized:v1]'):
+            with self.subTest(suffix=suffix):
+                repo = repository(marker + suffix)
+                self.policy._verify_repo(repo, entry(marker), 'mirror-fixture-owner-test-repo')
 
     def test_github_style_marker_is_still_rejected(self):
         marker = '[repo-mirror: github:https://github.com/mirror-owner/mirror-fixture-owner-test-repo]'

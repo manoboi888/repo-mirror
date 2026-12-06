@@ -67,7 +67,7 @@ class TestForgejoRunPin(unittest.TestCase):
              patch.object(forgejo_sync, 'mirror_releases', side_effect=releases), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             assert forgejo_sync.main(argv) == 1
-        assert not any('initialized:v1' in p.get('description', '') for p in api.patches)
+        assert not any('description' in p for p in api.patches)
         assert not client.calls
 
 
