@@ -214,6 +214,7 @@ SAFE_ERROR_MESSAGES = frozenset(
         "destination_name_prefix is not allowed on a rule with existing generated gitlab destinations",
         "unknown or unsupported source repository URL",
         "cannot adopt a repository with a configured destination name",
+        "destination copy is not configured",
         "could not confirm upstream repository deletion",
         "cannot adopt a repository without a pinned destination id",
         "cannot rename multi-copy destination",

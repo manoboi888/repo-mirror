@@ -147,3 +147,18 @@ class WorkflowInputTests(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.object(cli, "get_existing", return_value=None), patch.object(cli, "mirror_repository") as run:
                 cli.main(["--config", f.name])
         self.assertEqual(run.call_args.args[0]["mirror"]["visibility"], "public")
+
+    def test_workflow_allows_remove_with_destination_name_only(self):
+        import os, subprocess
+        from pathlib import Path
+        text = Path(".github/workflows/mirror.yml").read_text()
+        validate_step = text.split("      - name: Validate manual options\n", 1)[1].split("      - name:", 1)[0]
+        script = "\n".join(line[10:] for line in validate_step.split("        run: |\n", 1)[1].splitlines())
+        base_env = {**os.environ, "ADD": "false", "REMOVE": "true", "URLS": "https://github.com/a/x",
+                    "DEST": "copy-one", "VISIBILITY": "unchanged", "IGNORE": "keep"}
+        allowed = subprocess.run(["bash", "-c", script], env=base_env, capture_output=True, text=True)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        for bad in ({"ADD": "true"}, {"VISIBILITY": "private"}, {"IGNORE": "true"}):
+            rejected = subprocess.run(["bash", "-c", script], env={**base_env, **bad}, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("Remove cannot be combined with add or destination settings", rejected.stderr)

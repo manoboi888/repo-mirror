@@ -56,8 +56,9 @@ def _options(inputs):
         raise DispatchError('invalid ignore-releases setting')
     visibility = visibility if visibility in ('private', 'public') else None
     overrides = bool(destination or visibility or releases is not None)
+    other_overrides = bool(visibility or releases is not None)
     parts = [part.strip() for part in urls.split(',')] if urls.strip() else []
-    if (remove and (add or overrides)) or (not parts and (add or remove or overrides)):
+    if (remove and (add or other_overrides)) or (not parts and (add or remove or overrides)):
         raise DispatchError('incompatible dispatch inputs')
     if destination and (len(parts) != 1 or not _NAME.fullmatch(destination)):
         raise DispatchError('custom destination requires one URL and a valid repository name')
@@ -299,6 +300,8 @@ def plan_dispatch(document, inputs, *, owner, port, source_lookup=None, prepare_
             normalized = f'{base}/{upstream}/{name}'
             _route(normalized, kind)
             if remove:
+                if destination:
+                    raise DispatchError('destination copy is not configured')
                 raise DispatchError('cannot remove an unconfigured repository')
             existing_other = other_repos.get(key)
             if existing_other is not None:
@@ -317,7 +320,21 @@ def plan_dispatch(document, inputs, *, owner, port, source_lookup=None, prepare_
             effective_names = [entry['destination_name'] for entry in repo_entries]
             _route(url, kind)
         if remove:
-            removed.add(id(repo))
+            if destination:
+                copies = mirror_copies(repo['mirrors'][profile])
+                kept_copies = [
+                    copy_cfg
+                    for copy_cfg, eff_name in zip(copies, effective_names, strict=True)
+                    if eff_name.lower() != destination.lower()
+                ]
+                if len(kept_copies) == len(copies):
+                    raise DispatchError('destination copy is not configured')
+                if kept_copies:
+                    repo['mirrors'][profile] = publish_mirror_route(kept_copies)
+                else:
+                    removed.add(id(repo))
+            else:
+                removed.add(id(repo))
             continue
         copies = mirror_copies(repo['mirrors'][profile])
         if destination:

@@ -50,3 +50,13 @@ class ForgejoActionsWorkflowTests(unittest.TestCase):
                              remove_from_config=False, destination_name='', visibility='unchanged', ignore_releases='false', destination='secondary'))
             result = subprocess.check_output(['sh', '-c', shell], env={**env, 'EVENT': 'schedule'}, text=True)
             self.assertEqual(result, 'mirror\n\n')
+            result = subprocess.check_output(
+                ['sh', '-c', shell],
+                env={**env, 'ADD': 'false', 'REMOVE': 'true', 'DESTINATION': 'copy-one', 'IGNORE_RELEASES': 'keep'},
+                text=True,
+            ).splitlines()
+            self.assertEqual(
+                json.loads(result[1]),
+                dict(source_urls=env['SOURCE_URLS'], add_to_config=False, remove_from_config=True,
+                     destination_name='copy-one', visibility='unchanged', ignore_releases='keep', destination='secondary'),
+            )

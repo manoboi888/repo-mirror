@@ -97,6 +97,8 @@ Pass launcher options before `--` and scheduler options after `--`. Do not pass 
 
 - **Single-owner binding:** Each Forgejo launcher process binds one instance `--owner`. Multi-owner mirroring on Forgejo requires separate launcher processes. Explicit `forgejo-token` destination profiles in `destinations` reject `--organization`; schema validation allows loopback HTTP, but the runner requires the literal `http://127.0.0.1:<port>` form.
 - **Manual dispatch:** Forgejo sorts dispatch inputs alphabetically, so [`forgejo-actions.yml`](forgejo-actions.yml) uses `input_01_source_urls`, `input_02_add_to_config`, `input_03_destination_name`, `input_04_visibility`, `input_05_remove_from_config`, `input_06_ignore_releases`, and `input_07_destination`. Manual dispatch accepts repository URLs only (not owner URLs) and supports one-time unconfigured `gitlab.com` URLs via runtime project-ID lookup.
+
+  Pairing `input_05_remove_from_config=true` with `input_03_destination_name` and one `input_01_source_urls` repository URL removes only that named copy from the selected destination's route (removing the route key if it was the last copy, and the `repositories[]` entry if no routes remain). Combining removal with `add_to_config`, `visibility`, or `ignore_releases` is rejected, no mirroring runs, and no remote repository is deleted.
 - **Exit codes and locking:** `--job-lock` covers fetch through batch end; `--lock` covers the batch. Exit codes are `0` (success), `1` (repository or migration failure), `2` (configuration, validation, or lock error), `75` (lock already held), and `130` (interrupted).
 
 ## Manual run example
