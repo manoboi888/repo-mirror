@@ -214,3 +214,7 @@ See [docs/operations.md](docs/operations.md#wipe-protection-and-large-repository
 - **Use a dedicated mirror account or organization.** The runner force-updates and deletes branches and tags in mirrors and can create repositories and change their Actions settings.
 - **Least privilege and token scope.** The GitHub App installation token is sent only to `https://api.github.com` (port 443), `https://uploads.github.com` (port 443), and `https://github.com` for Git pushes and GitHub source fetches—never to Forgejo, GitLab, public file downloads, or cross-origin redirects. Keep `MIRROR_APP_PRIVATE_KEY`, `MIRROR_TIMESTAMP_SECRET`, and Forgejo token files owner-only (`chmod 600`) and outside Git.
 - **Protect your workflow and control repository.** Anyone who can edit the workflow or the fetched `main` branch can run code with the app's permissions. Keep source markers (`[repo-mirror: ...]` on GitHub, `repo-mirror-source: ...` on Forgejo) intact in mirror descriptions.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
