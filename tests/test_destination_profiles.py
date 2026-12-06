@@ -49,7 +49,7 @@ class ProfileTests(unittest.TestCase):
             env = {'MIRROR_TIMESTAMP_SECRET': 'secret', 'DESTINATION_OWNER': 'wrong',
                    'MIRROR_APP_ID': '123', 'MIRROR_APP_PRIVATE_KEY': 'private'}
             with patch.dict(os.environ, env, clear=True), patch('repo_mirror.cli.SourceAPI') as api:
-                with self.assertRaisesRegex(ValueError, 'runtime mismatch'):
+                with self.assertRaisesRegex(ValueError, 'destination owner is not allowed'):
                     cli.main(['--config', str(config)])
                 api.assert_not_called()
             config.write_text(json.dumps(manifest('local', FORGEJO, FORGEJO_AUTHS)))

@@ -590,3 +590,45 @@ sys.exit(0 if status == 143 else 1)
         self.assertEqual(res.returncode, 2)
         self.assertIn('Updater failed: manifest validation', res.stderr)
         self.assertFalse((tmp / 'result').exists())
+
+    def test_launcher_refuses_disallowed_owner_vs_url_mismatch(self):
+        tmp = self.tmp_path
+        repo, helper = fixture(tmp)
+        secret_val = 'super-secret-value'
+        base_auths = {'fj': {'type': 'forgejo-token', 'token': {'from_env': 'FORGEJO_DEST_TOKEN'}}}
+        base_extra = ['--lock', str(tmp / 'scheduler.lock'), '--owner', 'bot', '--port', '3000']
+
+        # 1. URL matches, owner does not match -> destination owner is not allowed
+        owner_cfg = {
+            'authentications': base_auths,
+            'destinations': {'local': {'type': 'forgejo', 'url': 'http://127.0.0.1:3000', 'owner': 'other-bot', 'auth': 'fj'}},
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(owner_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'owner not allowed')
+        with patch.dict(os.environ, {'FORGEJO_DEST_TOKEN': secret_val}):
+            res = launch(tmp, repo, helper, extra=base_extra)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('Updater failed: destination local: destination owner is not allowed', res.stderr)
+        self.assertNotIn('destination profile runtime mismatch', res.stderr)
+        self.assertNotIn('127.0.0.1', res.stderr)
+        self.assertNotIn('other-bot', res.stderr)
+        self.assertNotIn(secret_val, res.stderr)
+        self.assertFalse((tmp / 'result').exists())
+
+        # 2. Owner matches, URL does not match -> destination profile runtime mismatch
+        url_cfg = {
+            'authentications': base_auths,
+            'destinations': {'local': {'type': 'forgejo', 'url': 'http://127.0.0.1:3001', 'owner': 'bot', 'auth': 'fj'}},
+            'repositories': [],
+        }
+        (repo / 'config-forgejo.json').write_text(json.dumps(url_cfg))
+        git(repo, 'add', '.'); git(repo, 'commit', '-m', 'url mismatch')
+        with patch.dict(os.environ, {'FORGEJO_DEST_TOKEN': secret_val}):
+            res = launch(tmp, repo, helper, extra=base_extra)
+        self.assertEqual(res.returncode, 2)
+        self.assertIn('Updater failed: destination local: destination profile runtime mismatch', res.stderr)
+        self.assertNotIn('destination owner is not allowed', res.stderr)
+        self.assertNotIn('127.0.0.1', res.stderr)
+        self.assertNotIn(secret_val, res.stderr)
+        self.assertFalse((tmp / 'result').exists())
