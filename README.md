@@ -67,7 +67,9 @@ The GitHub runner reads `config.json` from `<owner>/repo-mirror-config`; the For
 
 `authentications` is an optional top-level map of named destination credential providers (`github-app` with `app_id` and `private_key`, or `forgejo-token` with `token`). Each secret field takes `{"from_env": "NAME"}` or `{"from_file": "/abs/path"}` (owner-only regular file, not a symlink, mode `0600`). Secret files are read at use time, never cached into the config, and `from_file` grants no path outside what the service user can already read. Source credentials are deliberately not config-declared so a config can never redirect them.
 
-`destinations` may declare one or more destination profiles; when more than one is declared, `default_destination` is required (and can be overridden per run with `MIRROR_DESTINATION` or `--destination NAME`). Each run processes one selected destination.
+`destinations` may declare one or more destination profiles; when more than one is declared, `default_destination` is required (and can be overridden per run with `MIRROR_DESTINATION` or `--destination NAME`). Each run processes one selected destination. Two destinations may not share the same `(url origin, owner)` namespace.
+
+To mirror into a second GitHub account, install the same GitHub App on that account, add a destination with that `owner` and an `auth` naming the app, and list both owners in the `MIRROR_OWNERS` repository variable (comma-separated). The config still cannot redirect a credential because the selected destination's owner must be on the runner-side allowlist (`MIRROR_OWNER` / `MIRROR_OWNERS`).
 Use an explicit profile (`type`, `url`, `owner`, `auth` referencing a matching entry in `authentications`) for a personal account, or `{"account_type": "personal"}` / `{"account_type": "organization"}` (Forgejo also accepts `{}`) without `authentications` to use ambient credentials.
 Because explicit profiles always select `"personal"`, organization destinations on GitHub (`MIRROR_ACCOUNT_TYPE=organization`) must use `{"account_type": "organization"}`.
 

@@ -125,6 +125,7 @@ jobs:
           REQUESTED_IGNORE_RELEASES: ${{ inputs.ignore_releases || 'keep' }}
           REMOVE: ${{ inputs.remove_from_config }}
           DESTINATION_OWNER: ${{ vars.MIRROR_OWNER }}
+          DESTINATION_OWNERS: ${{ vars.MIRROR_OWNERS }}
           MIRROR_APP_ID: ${{ secrets.MIRROR_APP_ID }}
           MIRROR_APP_PRIVATE_KEY: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}
           MIRROR_TIMESTAMP_SECRET: ${{ secrets.MIRROR_TIMESTAMP_SECRET }}
@@ -237,6 +238,7 @@ jobs:
         id: mirror-run
         env:
           DESTINATION_OWNER: ${{ vars.MIRROR_OWNER }}
+          DESTINATION_OWNERS: ${{ vars.MIRROR_OWNERS }}
           MIRROR_DESTINATION: ${{ inputs.destination }}
           MIRROR_SOURCE_URLS: ${{ inputs.source_urls }}
           MIRROR_DESTINATION_NAME: ${{ inputs.destination_name }}

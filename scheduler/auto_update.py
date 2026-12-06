@@ -344,6 +344,62 @@ def _valid_auto_discoveries(raw_rules):
     return normalized, {r['url']: r for r in normalized}
 
 
+def _destination_namespace(settings):
+    u = urlsplit(settings['url'])
+    scheme = u.scheme.lower()
+    port = u.port or (443 if scheme == 'https' else 80)
+    return ((scheme, u.hostname.lower(), port), settings['owner'].lower())
+
+
+def _manifest_failure_message(sources, *, selected_destination=None):
+    """Return a safe diagnostic line naming the destination and reason, or None for generic fallback."""
+    if not isinstance(sources, dict):
+        return None
+    profiles = sources.get('destinations')
+    if not isinstance(profiles, dict) or not profiles:
+        if selected_destination:
+            safe_name = re.sub(r'[\r\n\x00-\x1f\x7f]', '?', str(selected_destination))
+            return f'Updater failed: destination {safe_name}: unknown destination'
+        return None
+    if selected_destination:
+        dest_name = selected_destination
+    elif isinstance(sources.get('default_destination'), str) and sources['default_destination']:
+        dest_name = sources['default_destination']
+    elif len(profiles) == 1:
+        dest_name = next(iter(profiles))
+    else:
+        return None
+    safe_name = re.sub(r'[\r\n\x00-\x1f\x7f]', '?', str(dest_name))
+    if not isinstance(dest_name, str) or dest_name not in profiles:
+        return f'Updater failed: destination {safe_name}: unknown destination'
+    has_auths = 'authentications' in sources
+    auths = sources.get('authentications')
+    if has_auths and not _valid_authentications(auths):
+        return f'Updater failed: destination {safe_name}: invalid destination authentication'
+    seen_namespaces = set()
+    for _, p_settings in profiles.items():
+        if not isinstance(p_settings, dict) or 'type' not in p_settings:
+            continue
+        if p_settings.get('type') != 'forgejo':
+            return f'Updater failed: destination {safe_name}: destination provider mismatch'
+        p_auth = p_settings.get('auth')
+        if (
+            not has_auths
+            or not isinstance(auths, dict)
+            or not isinstance(p_auth, str)
+            or not re.fullmatch(r'[a-z][a-z0-9-]*', p_auth)
+            or p_auth not in auths
+            or auths[p_auth].get('type') != 'forgejo-token'
+        ):
+            return f'Updater failed: destination {safe_name}: invalid destination authentication'
+        if valid_profile(p_settings, authentications=auths, has_authentications=has_auths):
+            ns = _destination_namespace(p_settings)
+            if ns in seen_namespaces:
+                return f'Updater failed: destination {safe_name}: duplicate destination namespace'
+            seen_namespaces.add(ns)
+    return None
+
+
 def valid_manifest(sources, *, selected_destination=None):
     """Validate the entire snapshot before running any downloaded scheduler."""
     named = isinstance(sources, dict)
@@ -410,12 +466,17 @@ def valid_manifest(sources, *, selected_destination=None):
         profiles, repos = sources['destinations'], sources['repositories']
         if not isinstance(profiles, dict) or not profiles or not isinstance(repos, list):
             return False
+        seen_namespaces = set()
         for profile, settings in profiles.items():
             if not isinstance(profile, str) or not profile or not isinstance(settings, dict):
                 return False
             if 'type' in settings:
                 if not valid_profile(settings, authentications=authentications, has_authentications=has_authentications):
                     return False
+                namespace = _destination_namespace(settings)
+                if namespace in seen_namespaces:
+                    return False
+                seen_namespaces.add(namespace)
             elif settings not in ({}, {'account_type': 'personal'}, {'account_type': 'organization'}):
                 return False
         if len(profiles) > 1 and 'default_destination' not in sources:
@@ -939,21 +1000,31 @@ def main(argv=None):
                     manual_destination,
                 )
                 if not valid_manifest(sources, selected_destination=selected_destination):
+                    detail = _manifest_failure_message(sources, selected_destination=selected_destination)
+                    if detail is not None:
+                        print(detail, file=sys.stderr)
+                        return 2
                     raise ValueError('invalid manifest')
                 if isinstance(sources, dict):
                     dest_name = selected_destination or sources.get('default_destination') or next(iter(sources['destinations']))
                     settings = sources['destinations'][dest_name]
                     if 'type' in settings:
                         auths = sources.get('authentications')
+                        safe_name = re.sub(r'[\r\n\x00-\x1f\x7f]', '?', dest_name)
                         if (
                             not isinstance(auths, dict)
                             or settings['auth'] not in auths
                             or auths[settings['auth']].get('type') != 'forgejo-token'
-                            or settings['url'] != f"http://127.0.0.1:{seen.get('--port', '3000')}"
+                        ):
+                            print(f'Updater failed: destination {safe_name}: invalid destination authentication', file=sys.stderr)
+                            return 2
+                        if (
+                            settings['url'] != f"http://127.0.0.1:{seen.get('--port', '3000')}"
                             or settings['owner'].lower() != seen.get('--owner', '').lower()
                             or '--organization' in seen
                         ):
-                            raise ValueError('destination profile runtime mismatch')
+                            print(f'Updater failed: destination {safe_name}: destination profile runtime mismatch', file=sys.stderr)
+                            return 2
                 if not (snapshot / 'repo_mirror' / 'forgejo_schedule.py').is_file():
                     raise ValueError('scheduler missing')
                 if 'FORGEJO_MANUAL_INPUTS' in scheduler_env and not (snapshot / 'repo_mirror' / 'forgejo_dispatch_runtime.py').is_file():
