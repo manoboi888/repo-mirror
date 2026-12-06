@@ -16,6 +16,9 @@ class GitLabReadmeTests(unittest.TestCase):
         matches = re.findall(r'<!-- gitlab-example: ([\w-]+) -->\s*```json\s*(.*?)\s*```', text, re.S)
         cls.examples = {name: json.loads(body) for name, body in matches}
         assert len(matches) == len(cls.examples) == 4
+        starter_matches = re.findall(r'<!-- starter-example: ([\w-]+) -->\s*```json\s*(.*?)\s*```', text, re.S)
+        cls.starters = {name: json.loads(body) for name, body in starter_matches}
+        assert len(starter_matches) == len(cls.starters) == 2
 
     def test_github_project(self):
         source = normalize_config(self.examples['github-project'])['repositories'][0]
@@ -43,3 +46,11 @@ class GitLabReadmeTests(unittest.TestCase):
         self.assertEqual(parse_asset_max_bytes('2147483647'), 2147483647)
         with self.assertRaises(ValueError):
             parse_asset_max_bytes('2147483648')
+
+    def test_starter_configs(self):
+        github_starter = normalize_config(self.starters['github'])
+        self.assertEqual(github_starter['repositories'][0]['type'], 'github')
+        forgejo_starter = self.starters['forgejo']
+        self.assertTrue(valid_manifest(forgejo_starter))
+        entry = parse_manifest(forgejo_starter)[0]
+        self.assertEqual((entry['url'], entry['destination_name'], entry['identity']), ('https://github.com/example-owner/example-repo', 'example-repo', 'example-owner/example-repo'))

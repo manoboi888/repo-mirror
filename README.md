@@ -14,7 +14,7 @@ You list the upstream repositories you want to mirror in a JSON manifest stored 
 
 - **Python:** Python 3.14 or newer (plus `PyJWT` for the Forgejo launcher helper, and [uv](https://docs.astral.sh/uv/) for local development).
 - **GitHub runner:** A GitHub App with **Read and write** repository permissions on **Contents**, **Administration**, **Actions**, and **Workflows** (webhooks disabled), installed on the target account or organization, plus a private control repository named `<owner>/repo-mirror-config` on branch `main`.
-- **Forgejo runner:** A self-hosted Forgejo instance listening on loopback HTTP (`http://127.0.0.1:<port>`, default `3000`), a Forgejo API token with repository read/write access (and organization access if mirroring to an org), a GitHub App + installation ID (required by `scheduler/auto_update.py`), a `0700` state directory, a `0700` journal directory, and an owner-only recovery secret of at least 32 UTF-8 bytes.
+- **Forgejo runner:** A self-hosted Forgejo instance listening on loopback HTTP (`http://127.0.0.1:<port>`, default `3000`), a Forgejo API token with repository read/write access (and organization access if mirroring to an org), a GitHub App + installation ID (required by `scheduler/auto_update.py`), a `0700` state directory, a `0700` journal directory (storing per-destination retry journals of failed release and asset uploads), and an owner-only recovery secret of at least 32 UTF-8 bytes.
 
 ## Quick start: GitHub runner
 
@@ -25,12 +25,56 @@ You list the upstream repositories you want to mirror in a JSON manifest stored 
    - **Variables:** `MIRROR_OWNER` (destination account or organization) and optional `MIRROR_ACCOUNT_TYPE` (`personal` or `organization`, default `personal`). To allow multiple GitHub destination owners, also set `MIRROR_OWNERS` (comma-separated).
 4. **Run the workflow.** Open **Actions → Mirror repositories → Run workflow** for a manual run, or wait for the 3-hour UTC schedule.
 
+Starter `config.json` (one GitHub source, one GitHub destination, no numeric pins):
+
+<!-- starter-example: github -->
+```json
+{
+  "destinations": {
+    "github": {
+      "account_type": "personal"
+    }
+  },
+  "repositories": [
+    {
+      "source": {
+        "url": "https://github.com/example-owner/example-repo"
+      },
+      "mirrors": {
+        "github": {}
+      }
+    }
+  ]
+}
+```
+
 ## Quick start: Forgejo runner
 
 1. **Prepare Forgejo and credentials.** Run Forgejo on `http://127.0.0.1:3000`, create a dedicated mirror account or organization, save its API token in an owner-only file (`chmod 600`), and generate a 32+ byte recovery secret (`chmod 600`) and a persistent journal directory (`chmod 700`).
-2. **Install the launcher outside any checkout.** Copy [`scheduler/auto_update.py`](scheduler/auto_update.py) and [`scheduler/github_app.py`](scheduler/github_app.py) into a `0700` directory, and create a separate `0700` `--state-dir`.
+2. **Install the launcher outside any checkout.** Copy [`scheduler/auto_update.py`](scheduler/auto_update.py) and [`scheduler/github_app.py`](scheduler/github_app.py) into a `0700` directory, and create a separate `0700` `--state-dir`. Find your App installation ID for `--installation` by running `python3 scheduler/github_app.py --app-id <APP_ID> --private-key-file /path/to/app.pem inspect` (or copy it from the GitHub App installation page URL).
 3. **Create a private control repository.** Either create a private Forgejo repository (`--forgejo-config-repo mirror-owner/mirror-config` and its numeric `--forgejo-config-id`) pre-seeded on `main` with `config.json`, `failures.json` (`{"version": 1, "journals": {}}`), and `migrations.json` (`{"version": 1, "migrations": {}, "signatures": {}}`), **or** store `config-forgejo.json` in a private GitHub repository (`--config-repo mirror-owner/repo-mirror-config`).
-4. **Install the workflow and wrapper.** Copy [`scheduler/forgejo-actions.yml`](scheduler/forgejo-actions.yml) to `.forgejo/workflows/mirror.yml` in a separate private workflow repository, replace the five `@...@` placeholders, and point `@LAUNCHER_WRAPPER@` at your host wrapper script. See [`scheduler/README.md`](scheduler/README.md) for all flags, lock files, and the pilot checklist.
+4. **Install the workflow and wrapper.** Copy [`scheduler/forgejo-actions.yml`](scheduler/forgejo-actions.yml) to `.forgejo/workflows/mirror.yml` in a separate private workflow repository, replace the five `@...@` placeholders, and point `@LAUNCHER_WRAPPER@` at an executable wrapper script on the runner's `PATH` or an absolute path. See [`scheduler/README.md`](scheduler/README.md) for all flags, lock files, and the pilot checklist.
+
+Starter `config.json` (one GitHub source, one Forgejo destination, no numeric pins):
+
+<!-- starter-example: forgejo -->
+```json
+{
+  "destinations": {
+    "local": {}
+  },
+  "repositories": [
+    {
+      "source": {
+        "url": "https://github.com/example-owner/example-repo"
+      },
+      "mirrors": {
+        "local": {}
+      }
+    }
+  ]
+}
+```
 
 ## Configuration reference
 
@@ -178,7 +222,7 @@ An optional object tuning when a destructive rewrite on the source default branc
 - **Selected destination:** Each run processes one destination profile. Select it via `default_destination`, `MIRROR_DESTINATION`, `--destination` (Forgejo), or the dispatch `destination` / `input_07_destination` input. Passing two conflicting non-empty selections fails the run.
 - **One-time source:** Leave `add_to_config` unticked and enter `source_urls` to mirror a GitHub or Forgejo repository once without saving it to config (GitHub runner rejects unconfigured one-time GitLab URLs; Forgejo dispatch supports one-time `gitlab.com` URLs via runtime lookup).
 
-To add another copy to an existing source from manual dispatch, supply a new `destination_name` with `add_to_config=true`; the route becomes a list and that run mirrors only the new copy.
+On the GitHub runner, supplying a new `destination_name` with `add_to_config=true` appends another copy (and mirrors only that new copy for the run) when the existing route is already a list or its single entry is pinned (`id`); if the single entry is unpinned, it renames that entry instead. Forgejo manual dispatch does not add copies.
 
 ## Failures, retries and the journal
 
@@ -193,7 +237,12 @@ Completed repositories with no commit, tag, or release activity for 365 days (`-
 ## Safety and limits
 
 - **Credentials cannot be redirected:** Source credentials are never declared in config, and the selected explicit destination `owner` must match the runner-side allowlist (`DESTINATION_OWNER` / `DESTINATION_OWNERS` on GitHub, `--owner` on Forgejo). Multi-owner allowlists on GitHub (`MIRROR_OWNERS` / `DESTINATION_OWNERS`) are unit-tested only because no second GitHub App installation exists yet.
-- **Loopback-only Forgejo:** Explicit Forgejo destination profiles accept only credential-free loopback HTTP URLs (`localhost`, `127.0.0.1`, or `::1`).
+- **Loopback-only Forgejo:** Explicit Forgejo destination profiles allow credential-free loopback HTTP URLs (`localhost`, `127.0.0.1`, or `::1`) in schema validation, but the runner requires the literal `http://127.0.0.1:<port>` form.
+- **Dedicated mirror account or organization:** The runner deletes refs and changes repository/Actions settings, so mirrors must live in a dedicated account or organization.
+- **Workflow and control repository trust boundary:** Anyone who can edit the workflow or the control repository's `main` can execute code with the App's permissions.
+- **Non-atomic runs:** A run is not atomic: a mid-run failure can leave partial refs/releases or an unpinned destination that needs inspection before retrying.
+- **Back up `MIRROR_TIMESTAMP_SECRET`:** `MIRROR_TIMESTAMP_SECRET` must be backed up and kept out of Git; losing or rotating it invalidates recovery markers.
+- **Source marker required for updates:** Removing the source marker from a mirror's description stops updates.
 - **Multi-copy transition refusal:** Routes with two or more copies under one destination fail closed for automatic source-identity transitions (relocation, recreate recovery, or adoption) and require manual reconciliation.
 - **No deletion of remote repositories:** Removing a source from config or disabling an `auto_discoveries` rule never deletes remote mirror repositories.
 - **Source and sync scope:** Forgejo and GitLab sources are read as public repositories only; private GitHub sources work only when your GitHub App installation can read them. After initial mirror creation, later runs check only the first listed release, latest release, missing releases, visible drafts, pending releases, and previously failed releases. Source release timestamps are not copied, and file checks download bytes when trusted SHA-256 digests are unavailable.

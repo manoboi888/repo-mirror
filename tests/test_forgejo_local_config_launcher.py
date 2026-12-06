@@ -77,6 +77,13 @@ class LocalConfigLauncherTests(unittest.TestCase):
         }
         self.assertTrue(updater.valid_manifest(with_groups))
 
+    def test_valid_manifest_graphql_boolean(self):
+        base = {'destinations': {'forgejo-local': {}}, 'repositories': []}
+        self.assertTrue(updater.valid_manifest({**base, 'graphql': False}))
+        self.assertTrue(updater.valid_manifest({**base, 'graphql': True}))
+        for bad in ('false', 0, 1, None, [], {}):
+            self.assertFalse(updater.valid_manifest({**base, 'graphql': bad}))
+
     def test_valid_manifest_rejects_malformed_auto_discoveries_and_preserves_legacy_rejections(self):
         def named(auto_discoveries=None, repositories=None, extra=None):
             doc = {'destinations': {'forgejo-local': {}}, 'repositories': list(repositories or [])}
