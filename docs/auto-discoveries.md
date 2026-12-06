@@ -22,8 +22,12 @@ Allowed top-level keys in a named configuration are:
 
 - `destinations` (required, one or more profiles; `default_destination` required when more than one is declared)
 - `repositories` (required array)
-- `host_concurrency_limits` (optional object)
+- `authentications` (optional object)
+- `default_destination` (optional string; required when `destinations` has multiple profiles)
 - `auto_discoveries` (optional array of rule objects)
+- `host_concurrency_limits` (optional object)
+- `wipe_detection` (optional object)
+- `graphql` (optional boolean)
 - `groups` (deprecated optional array on Forgejo only; translated in memory into `auto_discoveries` at load time with one deprecation warning per group; duplicate declarations across `groups` and `auto_discoveries` are rejected)
 
 Duplicate JSON keys are rejected everywhere (`repo_mirror/config_json.py`).
@@ -198,16 +202,24 @@ Every rule pins the numeric upstream owner/group identity, on the same footing a
 
 `auto_discoveries` supersedes the Forgejo-only `groups` block (`repo_mirror/gitlab_onboarding_forgejo.py`):
 
-```json
-// Before
-"groups": [
-  {"type": "gitlab", "base_url": "https://gitlab.com", "owner": "team/sub", "id": 7, "repos": "all"}
-]
+Before:
 
-// After
-"auto_discoveries": [
-  {"url": "https://gitlab.com/team/sub", "type": "gitlab", "id": 7}
-]
+```json
+{
+  "groups": [
+    {"type": "gitlab", "base_url": "https://gitlab.com", "owner": "team/sub", "id": 7, "repos": "all"}
+  ]
+}
+```
+
+After:
+
+```json
+{
+  "auto_discoveries": [
+    {"url": "https://gitlab.com/team/sub", "type": "gitlab", "id": 7}
+  ]
+}
 ```
 
 Forgejo currently accepts either `groups` (translated in memory to `auto_discoveries` at load time without rewriting the config file, emitting one deprecation warning per group) or `auto_discoveries`, and rejects manifests that declare the same group in both.
