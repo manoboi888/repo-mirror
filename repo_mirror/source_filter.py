@@ -60,7 +60,16 @@ def filter_plan(plan, source_urls, *, case_insensitive=False, known_rules=()):
             raise ValueError("duplicate source repository URL")
         requested.add(url)
 
+    def _copy_key(source, name):
+        mirror = source.get("mirror")
+        copy_name = mirror.get("name") if isinstance(mirror, dict) else None
+        if isinstance(copy_name, str):
+            return copy_name.lower()
+        owner = source["owner"].replace("/", "-") if source.get("type") == "gitlab" else source["owner"]
+        return f"mirror-{owner}-{name}".lower()
+
     matches = {}
+    match_keys = {}
     rule_matches = {}
     for idx, entry in enumerate(plan):
         _, source, name = entry
@@ -79,10 +88,12 @@ def filter_plan(plan, source_urls, *, case_insensitive=False, known_rules=()):
             raise ValueError("duplicate source repository URL")
         if repo_hits and rule_hit:
             raise ValueError("overlapping auto-discovery rule and child repository URL")
+        copy_key = _copy_key(source, name)
         for candidate in repo_hits:
-            if candidate in matches or candidate in rule_matches:
+            if candidate in rule_matches or copy_key in match_keys.get(candidate, ()):
                 raise ValueError("ambiguous source repository URL")
-            matches[candidate] = idx
+            matches.setdefault(candidate, []).append(idx)
+            match_keys.setdefault(candidate, set()).add(copy_key)
         if rule_hit:
             if rule_key in matches:
                 raise ValueError("ambiguous source repository URL")
@@ -93,7 +104,9 @@ def filter_plan(plan, source_urls, *, case_insensitive=False, known_rules=()):
     if requested - matched_keys - known:
         raise ValueError("unknown or unsupported source repository URL")
 
-    selected_indices = set(matches.values())
+    selected_indices = set()
+    for indices in matches.values():
+        selected_indices.update(indices)
     for indices in rule_matches.values():
         selected_indices.update(indices)
     return [entry for idx, entry in enumerate(plan) if idx in selected_indices]
