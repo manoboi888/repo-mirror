@@ -213,6 +213,11 @@ github_api.API = API
                           'config-forgejo.json', '.failure-journal-in-progress'):
             self.assertIn(data_file, tests)
 
+    def test_workflow_remove_with_destination_passes_both_flags(self):
+        text = WORKFLOW.read_text()
+        self.assertIn('--destination "$REQUESTED_DESTINATION"', text)
+        self.assertIn('if [[ "$REMOVE" == true ]]; then args+=(--remove); else args+=(--auto-pin); fi', text)
+
 
 if __name__ == '__main__':
     unittest.main()
