@@ -1860,13 +1860,28 @@ def mirror_releases(source, name, owner, src, dst, upstream, target, marker, *, 
                         # release whose assets all vanished needs review.
                         if not source_assets:
                             raise ReleaseRecoveryError("changed")
-                        verify_destination_matches_source(
-                            source_assets, strict_names=True, allow_missing=True
-                        )
+                        # A BOUND transaction that rolled off mid-update with
+                        # replace=True had its asset scope recorded by the
+                        # signatory. The source (re-read below) is the current
+                        # snapshot; rebind to it so the normal asset loop applies
+                        # the same replacement policy it already authorized.
+                        # This only fires when replace was explicitly recorded;
+                        # replace=False (a fresh-create transaction) stays manual.
+                        replace_authorized = state.get("replace") is True
+                        if not replace_authorized:
+                            verify_destination_matches_source(
+                                source_assets, strict_names=True, allow_missing=True
+                            )
                         _, checked_digest, _, _ = fetch_source_assets()
                         if checked_digest != digest:
                             raise ReleaseRecoveryError("changed")
                         state = dict(state, digest=digest)
+                        if replace_authorized:
+                            print(
+                                "release rebinding BOUND transaction to current source snapshot",
+                                file=sys.stderr,
+                                flush=True,
+                            )
                         dst.request(
                             "PATCH",
                             target + "/releases/" + str(existing["id"]),
