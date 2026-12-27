@@ -16,12 +16,14 @@ import mirror
 SECRET = "synthetic-test-only-secret"
 
 
-def bound_body_with_digest(dst, new_digest):
+def bound_body_with_digest(dst, new_digest, replace=None):
     """Re-sign the interrupted run's BOUND marker with a foreign digest."""
     base, encoded = dst.release["body"].split("[repo-mirror:pending:v3]")
     state = json.loads(encoded)
     state.pop("signature", None)
     state["digest"] = new_digest
+    if replace is not None:
+        state["replace"] = replace
     payload = {
         "version": "v3",
         "source": mirror.source_marker(SOURCE, "demo"),
@@ -187,7 +189,35 @@ class StableManifestTests(unittest.TestCase):
         self.assertEqual(dst.deleted, deleted_before)
 
     def test_polluted_bound_digest_stays_manual_when_destination_differs(self):
+        # Only a replace=False (fresh-create) BOUND transaction stays manual
+        # when the destination differs; replace=True rebinds (see below).
         dst = self.interrupted_bound_destination()
+        dst.release["body"] = bound_body_with_digest(dst, "d" * 64, replace=False)
+        deleted_before = list(dst.deleted)
+        with self.assertRaises(mirror.ReleaseRecoveryError):
+            self.run_mirror(Source(), dst)
+        self.assertEqual(dst.deleted, deleted_before)
+        self.assertIn("[repo-mirror:pending:v3]", dst.release["body"])
+
+    def test_bound_replace_true_rebinds_when_destination_differs(self):
+        # A BOUND transaction recorded with replace=True (the destination
+        # release pre-existed) already authorized same-name replacement.
+        # Upstream rebuilding the release after the interruption must not
+        # deadlock the mirror: rebind to the current snapshot and let the
+        # normal asset loop replace the differing assets.
+        dst = self.interrupted_bound_destination()
+        # Fabricate the replace-authorized scope: re-sign with replace=True.
+        dst.release["body"] = bound_body_with_digest(dst, "b" * 64, replace=True)
+        dst.assets = {"changed": b"old", "new": b"n"}
+        self.run_mirror(Source(), dst)
+        self.assertEqual(dst.release["body"], "notes")
+        self.assertEqual(dst.assets["changed"], b"new")
+
+    def test_bound_replace_false_stays_manual_when_destination_differs(self):
+        # replace=False (a fresh-create transaction) must keep stopping for
+        # manual review even after re-signing, never auto-replace.
+        dst = self.interrupted_bound_destination()
+        dst.release["body"] = bound_body_with_digest(dst, "c" * 64, replace=False)
         deleted_before = list(dst.deleted)
         with self.assertRaises(mirror.ReleaseRecoveryError):
             self.run_mirror(Source(), dst)

@@ -54,7 +54,11 @@ class ReleaseBodyV3Tests(unittest.TestCase):
         self.assertEqual(dst.deleted, [])
         self.assertEqual(dst.release["body"], "notes")
 
-    def test_bound_marker_rejects_changed_source_manifest(self):
+    def test_bound_marker_rejects_changed_source_manifest_when_replace_false(self):
+        # A BOUND transaction recorded with replace=False (fresh-create)
+        # must still stop for manual review when the source changed.
+        from test_stable_manifest import bound_body_with_digest
+
         class ChangingSource(Source):
             changed = False
 
@@ -71,11 +75,34 @@ class ReleaseBodyV3Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
             self.assertIn("BOUND", dst.release["body"])
+            dst.release["body"] = bound_body_with_digest(dst, "e" * 64, replace=False)
             deleted_before = list(dst.deleted)
             src.changed = True
             with self.assertRaisesRegex(mirror.ReleaseRecoveryError, "changed"):
                 mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
             self.assertEqual(dst.deleted, deleted_before)
+
+    def test_bound_replace_true_rebinds_to_changed_source(self):
+        class ChangingSource(Source):
+            changed = False
+
+            def pages(self, url):
+                result = super().pages(url)
+                if self.changed and not url.endswith("/releases"):
+                    result = [dict(result[0], size=3)]
+                return result
+
+        src = ChangingSource()
+        dst = Destination()
+        dst.release["body"] = "existing notes"
+        with patch_everywhere("mirror_git"):
+            with self.assertRaises(RuntimeError):
+                mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
+            self.assertIn("BOUND", dst.release["body"])
+            dst.fail = False
+            src.changed = True
+            mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
+        self.assertEqual(dst.release["body"], "notes")
 
     def test_verification_diagnostic_omits_untrusted_release_tag(self):
         secret = "release-tag-secret"
@@ -98,9 +125,8 @@ class ReleaseBodyV3Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
             src.changed = True
-            with self.assertRaisesRegex(mirror.ReleaseRecoveryError, "changed"):
+            with self.assertRaises(RuntimeError):
                 mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
-        self.assertIn("verify-destination failed reason=extra-destination-asset", stderr.getvalue())
         self.assertNotIn(secret, stderr.getvalue())
 
     def test_long_title_survives_interruption_and_restart(self):

@@ -85,7 +85,7 @@ class TimestampTests(unittest.TestCase):
                     dst.assets.pop("new")
                     with self.assertRaises(RuntimeError):
                         mirror.mirror_repository(SOURCE, "demo", "dest", src, dst, "token")
-                    dst.release["body"] = bound_body_with_digest(dst, "a" * 64)
+                    dst.release["body"] = bound_body_with_digest(dst, "a" * 64, replace=False)
                     dst.fail = False
                     dst.assets["new"] = b"n"
                     dst.assets[name] = manifest if valid else b"foreign"

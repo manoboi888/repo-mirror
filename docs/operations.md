@@ -30,7 +30,7 @@ While a release is being copied, its notes carry a signed `[repo-mirror:pending:
 
 - If a run stops mid-release, the next run resumes the marked release even outside the normal selection window, provided the signature is valid and source and transaction state still match.
 - Markers are signed with `MIRROR_TIMESTAMP_SECRET` (or `--timestamp-secret-file` on Forgejo). Do not write reserved `[repo-mirror:pending:...]` or `[repo-mirror:draft-identity:v1]` markers in source release titles or notes.
-- Malformed or conflicting markers, or changed source file lists, require manual review.
+- Malformed or conflicting markers, or changed source file lists, require manual review. One exception: a `BOUND` transaction recorded with `replace: true` (the destination release pre-existed) rebinds to the current source snapshot when upstream rebuilt the release or the stored digest predates the stable manifest, then the normal asset loop applies the recorded replacement policy. A `replace: false` (fresh-create) `BOUND` transaction still requires byte-identical destination assets or manual review.
 - New mirrors stay in `[repo-mirror:initializing:v1]` mode until the full initial release history finishes.
 - Auto-pinning checks source and newly created destination identities before and after disabling Actions, and refuses any pre-existing destination without both saved source and destination ID pins. Because API calls are not atomic, a failed batch can leave newly created remote repositories without published config pins; inspect and reconcile them manually before retrying.
 
